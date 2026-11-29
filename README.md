@@ -11,7 +11,6 @@ CodeLens-Local is an offline, non-destructive codebase intelligence tool for **C
 - [01-architecture-and-design-choices.md](documents/01-architecture-and-design-choices.md) — Agreed tech stack, language scope, and non-destructive design rules.
 - [02-features-and-use-cases.md](documents/02-features-and-use-cases.md) — Core features, use cases, interfaces (CLI, MCP, Web UI), and target metrics.
 - [03-step-by-step-roadmap.md](documents/03-step-by-step-roadmap.md) — Incremental, one-step-at-a-time build plan.
-- [04-agent-memo.md](documents/04-agent-memo.md) — Handoff memo for future development sessions.
 
 ---
 
