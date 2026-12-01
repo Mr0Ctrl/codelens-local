@@ -10,6 +10,7 @@ from typing import Sequence
 
 from codelens import __version__
 from codelens.ast_models import ParsedFile
+from codelens.parsers.c_cpp_parser import parse_c_cpp_file
 from codelens.parsers.python_parser import parse_python_file
 from codelens.scanner import scan_repository
 
@@ -101,9 +102,12 @@ def _cmd_symbols(repo_path: str, as_json: bool) -> int:
 
     parsed_files: list[ParsedFile] = []
     for item in files:
+        rel = item.relative_path.as_posix()
         if item.language == "python":
+            parsed_files.append(parse_python_file(item.path, display_path=rel))
+        elif item.language in ("c", "cpp"):
             parsed_files.append(
-                parse_python_file(item.path, display_path=item.relative_path.as_posix())
+                parse_c_cpp_file(item.path, language=item.language, display_path=rel)
             )
 
     if as_json:
