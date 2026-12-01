@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Sequence
 
 from codelens import __version__
+from codelens.ast_models import ParsedFile
+from codelens.parsers.python_parser import parse_python_file
 from codelens.scanner import scan_repository
 
 
@@ -45,6 +47,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output discovered files as JSON.",
     )
 
+    symbols_parser = subparsers.add_parser(
+        "symbols",
+        help="Extract AST symbols and imports from supported source files.",
+    )
+    symbols_parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    symbols_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output extracted symbols as JSON.",
+    )
+
     return parser
 
 
@@ -73,6 +91,44 @@ def _cmd_scan(repo_path: str, as_json: bool) -> int:
     return 0
 
 
+def _cmd_symbols(repo_path: str, as_json: bool) -> int:
+    """Execute the `codelens symbols` subcommand."""
+    try:
+        files = scan_repository(Path(repo_path))
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    parsed_files: list[ParsedFile] = []
+    for item in files:
+        if item.language == "python":
+            parsed_files.append(
+                parse_python_file(item.path, display_path=item.relative_path.as_posix())
+            )
+
+    if as_json:
+        print(json.dumps([pf.to_dict() for pf in parsed_files], indent=2))
+        return 0
+
+    total_symbols = 0
+    for pf in parsed_files:
+        print(f"{pf.file_path} ({pf.language})")
+        for imp in pf.imports:
+            print(f"  import {imp.target} ({pf.file_path}:{imp.line})")
+        for sym in pf.symbols:
+            total_symbols += 1
+            owner = f"{sym.parent}." if sym.parent else ""
+            params = f"({', '.join(sym.parameters)})" if sym.kind in ("function", "method") else ""
+            ret = f" -> {sym.return_type}" if sym.return_type else ""
+            print(
+                f"  [{sym.kind}] {owner}{sym.name}{params}{ret} "
+                f"({sym.file_path}:{sym.start_line}-{sym.end_line})"
+            )
+
+    print(f"\nTotal: {total_symbols} symbol(s) across {len(parsed_files)} file(s)")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CodeLens-Local CLI and return an exit code."""
     parser = build_parser()
@@ -80,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "scan":
         return _cmd_scan(args.repo_path, args.json)
+    if args.command == "symbols":
+        return _cmd_symbols(args.repo_path, args.json)
 
     parser.print_help()
     return 0
