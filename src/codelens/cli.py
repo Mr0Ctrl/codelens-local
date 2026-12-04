@@ -57,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the repository root (defaults to current directory).",
     )
     scan_parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="Include test directories (tests/, test/), which are ignored by default.",
+    )
+    scan_parser.add_argument(
         "--json",
         action="store_true",
         help="Output discovered files as JSON.",
@@ -73,6 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the repository root (defaults to current directory).",
     )
     symbols_parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="Include test directories (tests/, test/), which are ignored by default.",
+    )
+    symbols_parser.add_argument(
         "--json",
         action="store_true",
         help="Output extracted symbols as JSON.",
@@ -87,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=".",
         help="Path to the repository root (defaults to current directory).",
+    )
+    index_parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="Include test directories (tests/, test/), which are ignored by default.",
     )
     index_parser.add_argument(
         "--json",
@@ -115,6 +130,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help="Number of k-hop neighbor steps to expand (default: 1).",
+    )
+    graph_parser.add_argument(
+        "--include-external",
+        action="store_true",
+        help="Include external stdlib/third-party nodes (omitted by default).",
     )
     graph_parser.add_argument(
         "--json",
@@ -187,9 +207,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: mermaid).",
     )
     diagram_parser.add_argument(
+        "--include-external",
+        action="store_true",
+        help="For --type deps, include external stdlib/third-party nodes (omitted by default).",
+    )
+    diagram_parser.add_argument(
         "--internal-only",
         action="store_true",
-        help="For --type deps, omit external stdlib/third-party nodes.",
+        help="(Default behavior) Omit external stdlib/third-party nodes.",
     )
     diagram_parser.add_argument(
         "--out",
@@ -200,10 +225,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_repository(repo_path: str) -> list[ParsedFile]:
+def _parse_repository(repo_path: str, include_tests: bool = False) -> list[ParsedFile]:
     """Scan and parse all supported source files in a repository."""
     root = Path(repo_path).resolve()
-    files = scan_repository(root)
+    files = scan_repository(root, include_tests=include_tests)
     parsed_files: list[ParsedFile] = []
     for item in files:
         rel = item.relative_path.as_posix()
@@ -217,10 +242,10 @@ def _parse_repository(repo_path: str) -> list[ParsedFile]:
     return enriched
 
 
-def _cmd_scan(repo_path: str, as_json: bool) -> int:
+def _cmd_scan(repo_path: str, include_tests: bool, as_json: bool) -> int:
     """Execute the `codelens scan` subcommand."""
     try:
-        files = scan_repository(Path(repo_path))
+        files = scan_repository(Path(repo_path), include_tests=include_tests)
     except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -242,10 +267,10 @@ def _cmd_scan(repo_path: str, as_json: bool) -> int:
     return 0
 
 
-def _cmd_symbols(repo_path: str, as_json: bool) -> int:
+def _cmd_symbols(repo_path: str, include_tests: bool, as_json: bool) -> int:
     """Execute the `codelens symbols` subcommand."""
     try:
-        parsed_files = _parse_repository(repo_path)
+        parsed_files = _parse_repository(repo_path, include_tests=include_tests)
     except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -277,11 +302,11 @@ def _cmd_symbols(repo_path: str, as_json: bool) -> int:
     return 0
 
 
-def _cmd_index(repo_path: str, as_json: bool) -> int:
+def _cmd_index(repo_path: str, include_tests: bool, as_json: bool) -> int:
     """Execute the `codelens index` subcommand."""
     root = Path(repo_path).resolve()
     try:
-        parsed_files = _parse_repository(repo_path)
+        parsed_files = _parse_repository(repo_path, include_tests=include_tests)
     except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -311,7 +336,13 @@ def _cmd_index(repo_path: str, as_json: bool) -> int:
     return 0
 
 
-def _cmd_graph(repo_path: str, query: str | None, hops: int, as_json: bool) -> int:
+def _cmd_graph(
+    repo_path: str,
+    query: str | None,
+    hops: int,
+    include_external: bool,
+    as_json: bool,
+) -> int:
     """Execute the `codelens graph` subcommand."""
     db_path = Path(repo_path).resolve() / ".codelens" / "graph.db"
     try:
@@ -334,7 +365,12 @@ def _cmd_graph(repo_path: str, query: str | None, hops: int, as_json: bool) -> i
         return 0
 
     try:
-        result = query_k_hop(graph, query=query, hops=hops)
+        result = query_k_hop(
+            graph,
+            query=query,
+            hops=hops,
+            include_external=include_external,
+        )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -391,7 +427,7 @@ def _cmd_diagram(
     diagram_type: str,
     symbol: str | None,
     output_format: str,
-    internal_only: bool,
+    include_external: bool,
     path_prefix: str | None,
     with_deps: bool,
     out_path: str | None,
@@ -431,6 +467,7 @@ def _cmd_diagram(
             metadata["with_deps"] = with_deps
         else:
             graph = load_graph_db(db_path)
+            internal_only = not include_external
             mermaid_text = generate_dependency_flowchart(graph, internal_only=internal_only)
             title = "Dependency Graph"
             metadata["internal_only"] = internal_only
@@ -463,13 +500,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "scan":
-        return _cmd_scan(args.repo_path, args.json)
+        return _cmd_scan(args.repo_path, args.include_tests, args.json)
     if args.command == "symbols":
-        return _cmd_symbols(args.repo_path, args.json)
+        return _cmd_symbols(args.repo_path, args.include_tests, args.json)
     if args.command == "index":
-        return _cmd_index(args.repo_path, args.json)
+        return _cmd_index(args.repo_path, args.include_tests, args.json)
     if args.command == "graph":
-        return _cmd_graph(args.repo_path, args.query, args.hops, args.json)
+        return _cmd_graph(
+            args.repo_path,
+            args.query,
+            args.hops,
+            args.include_external,
+            args.json,
+        )
     if args.command == "flow":
         return _cmd_flow(args.repo_path, args.symbol, args.json)
     if args.command == "diagram":
@@ -478,7 +521,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.diagram_type,
             args.symbol,
             args.output_format,
-            args.internal_only,
+            args.include_external and not args.internal_only,
             args.path,
             args.with_deps,
             args.out,

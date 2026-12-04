@@ -95,7 +95,7 @@ def generate_class_diagram(graph: nx.MultiDiGraph) -> str:
 
 def generate_dependency_flowchart(
     graph: nx.MultiDiGraph,
-    internal_only: bool = False,
+    internal_only: bool = True,
 ) -> str:
     """Generate a deterministic Mermaid `flowchart LR` for #include/import edges."""
     lines: list[str] = ["flowchart LR"]

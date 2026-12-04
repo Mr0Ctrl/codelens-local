@@ -99,6 +99,27 @@ def test_cli_scan_text_and_json(
     ]
 
 
+def test_scan_ignores_tests_by_default_and_includes_with_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`tests/` and `test/` are skipped by default unless `--include-tests` is passed."""
+    _touch(tmp_path / "src" / "app.py")
+    _touch(tmp_path / "tests" / "test_app.py")
+    _touch(tmp_path / "test" / "unit.cpp")
+
+    assert main(["scan", str(tmp_path)]) == 0
+    out_default = capsys.readouterr().out
+    assert "src/app.py" in out_default
+    assert "test_app.py" not in out_default
+    assert "unit.cpp" not in out_default
+
+    assert main(["scan", str(tmp_path), "--include-tests"]) == 0
+    out_all = capsys.readouterr().out
+    assert "src/app.py" in out_all
+    assert "tests/test_app.py" in out_all
+    assert "test/unit.cpp" in out_all
+
+
 def test_cli_scan_invalid_path_returns_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

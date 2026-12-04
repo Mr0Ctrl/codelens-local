@@ -119,3 +119,51 @@ def test_cli_graph_missing_db_returns_1(
     err = capsys.readouterr().err
     assert rc == 1
     assert "Error:" in err
+
+
+def test_cli_graph_and_diagram_exclude_external_by_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`graph` and `diagram --type deps` omit external nodes unless `--include-external`."""
+    (tmp_path / "lib.py").write_text("def helper() -> None:\n    pass\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text(
+        "import json\nfrom lib import helper\n\ndef run() -> None:\n    helper()\n",
+        encoding="utf-8",
+    )
+    assert main(["index", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    # Default graph query omits ext:module:json
+    assert main(["graph", str(tmp_path), "--query", "app.py", "--hops", "1", "--json"]) == 0
+    g_default = json.loads(capsys.readouterr().out)
+    assert all(not n["id"].startswith("ext:") for n in g_default["nodes"])
+
+    # --include-external includes ext:module:json
+    assert (
+        main(
+            [
+                "graph",
+                str(tmp_path),
+                "--query",
+                "app.py",
+                "--hops",
+                "1",
+                "--include-external",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    g_ext = json.loads(capsys.readouterr().out)
+    assert any(n["id"] == "ext:module:json" for n in g_ext["nodes"])
+
+    # Default diagram --type deps omits ext:module:json
+    assert main(["diagram", str(tmp_path), "--type", "deps"]) == 0
+    d_default = capsys.readouterr().out
+    assert "json" not in d_default
+    assert "lib.py" in d_default
+
+    # --include-external includes ext:module:json
+    assert main(["diagram", str(tmp_path), "--type", "deps", "--include-external"]) == 0
+    d_ext = capsys.readouterr().out
+    assert "json" in d_ext

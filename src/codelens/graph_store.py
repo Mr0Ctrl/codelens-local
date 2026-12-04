@@ -534,8 +534,13 @@ def query_k_hop(
     graph: nx.MultiDiGraph,
     query: str,
     hops: int = 1,
+    include_external: bool = False,
 ) -> dict[str, Any]:
-    """Return the k-hop undirected neighborhood around matching nodes."""
+    """Return the k-hop undirected neighborhood around matching nodes.
+
+    External nodes (`external_module`, `external_header`, `external_type`,
+    `external_function`) are omitted by default unless `include_external=True`.
+    """
     if hops < 0:
         raise ValueError("hops must be >= 0")
 
@@ -549,9 +554,13 @@ def query_k_hop(
             continue
         neighbors = set(graph.successors(current)) | set(graph.predecessors(current))
         for nbr in sorted(neighbors):
-            if nbr not in visited:
-                visited.add(nbr)
-                queue.append((nbr, depth + 1))
+            if nbr in visited:
+                continue
+            nbr_kind = graph.nodes[nbr].get("kind") or ""
+            if not include_external and nbr_kind.startswith("external_"):
+                continue
+            visited.add(nbr)
+            queue.append((nbr, depth + 1))
 
     nodes_payload = [
         {"id": nid, **graph.nodes[nid]}

@@ -35,6 +35,8 @@ DEFAULT_IGNORED_DIRS: frozenset[str] = frozenset(
     }
 )
 
+DEFAULT_TEST_DIRS: frozenset[str] = frozenset({"tests", "test"})
+
 
 @dataclass(frozen=True)
 class ScannedFile:
@@ -129,11 +131,15 @@ def load_gitignore_rules(repo_root: Path) -> list[_IgnoreRule]:
     return _parse_gitignore(content.splitlines())
 
 
-def scan_repository(repo_path: Path | str) -> list[ScannedFile]:
+def scan_repository(
+    repo_path: Path | str,
+    include_tests: bool = False,
+) -> list[ScannedFile]:
     """Recursively scan a repository for C, C++, and Python files.
 
     Respects root `.gitignore` patterns and skips internal/hidden directories
-    such as `.git`, `.codelens`, and `__pycache__`.
+    such as `.git`, `.codelens`, and `__pycache__`. Test directories (`tests/`,
+    `test/`) are skipped by default unless `include_tests=True`.
     """
     root = Path(repo_path).resolve()
     if not root.exists():
@@ -152,6 +158,8 @@ def scan_repository(repo_path: Path | str) -> list[ScannedFile]:
         kept_dirs: list[str] = []
         for dname in sorted(dirnames):
             if dname in DEFAULT_IGNORED_DIRS:
+                continue
+            if not include_tests and dname in DEFAULT_TEST_DIRS:
                 continue
             rel_dpath = (rel_dir / dname).as_posix() if rel_dir != Path(".") else dname
             if _is_ignored(rel_dpath, is_dir=True, rules=rules):
