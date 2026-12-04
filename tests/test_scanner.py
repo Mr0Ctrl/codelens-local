@@ -120,6 +120,19 @@ def test_scan_ignores_tests_by_default_and_includes_with_flag(
     assert "test/unit.cpp" in out_all
 
 
+def test_scan_respects_nested_gitignore(tmp_path: Path) -> None:
+    """Nested .gitignore rules apply only within their own subtree."""
+    _touch(tmp_path / "keep.py")
+    _touch(tmp_path / "sub" / ".gitignore", "*.gen.py\n")
+    _touch(tmp_path / "sub" / "ignored.gen.py")
+    _touch(tmp_path / "sub" / "real.py")
+    _touch(tmp_path / "other" / "also.gen.py")
+
+    results = scan_repository(tmp_path)
+    rel_paths = [item.relative_path.as_posix() for item in results]
+    assert rel_paths == ["keep.py", "other/also.gen.py", "sub/real.py"]
+
+
 def test_cli_scan_invalid_path_returns_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
