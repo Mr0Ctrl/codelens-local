@@ -121,6 +121,7 @@ def _collect_calls(
     calls: list[CallRef],
     cfg: CFGBuilder,
     exits: list[tuple[int, str]],
+    depth: int = 0,
 ) -> list[tuple[int, str]]:
     """Collect call expressions within a non-control-flow statement."""
     if node.type in ("function_definition", "class_definition", "decorated_definition"):
@@ -139,11 +140,13 @@ def _collect_calls(
                     line=line,
                 )
             )
-            step_idx = cfg.add_step("call", f"call {callee}()", line)
+            step_idx = cfg.add_step("call", f"call {callee}()", line, depth=depth)
             cfg.connect(exits, step_idx)
             exits = [(step_idx, "")]
     for child in node.children:
-        exits = _collect_calls(child, source, file_path, caller_name, caller_line, calls, cfg, exits)
+        exits = _collect_calls(
+            child, source, file_path, caller_name, caller_line, calls, cfg, exits, depth=depth
+        )
     return exits
 
 
@@ -158,21 +161,25 @@ def _extract_body_calls_and_flow(
     """Walk a Python function body to extract calls and a structured CFG."""
     cfg = CFGBuilder()
 
-    def walk_if(node: tree_sitter.Node, exits: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    def walk_if(
+        node: tree_sitter.Node, exits: list[tuple[int, str]], depth: int
+    ) -> list[tuple[int, str]]:
         line = node.start_point.row + 1
         cond = node.child_by_field_name("condition")
         prefix = "elif" if node.type == "elif_clause" else "if"
         label = f"{prefix} {_compact_label(_node_text(cond, source))}" if cond else prefix
-        branch_idx = cfg.add_step("branch", label, line)
+        branch_idx = cfg.add_step("branch", label, line, depth=depth)
         cfg.connect(exits, branch_idx)
 
         # Extract calls inside the condition expression itself (e.g. `if validate(item):`)
         if cond is not None:
-            _collect_calls(cond, source, file_path, caller_name, caller_line, calls, CFGBuilder(), [])
+            _collect_calls(
+                cond, source, file_path, caller_name, caller_line, calls, CFGBuilder(), [], depth=depth
+            )
 
         consequence = node.child_by_field_name("consequence")
         then_exits = (
-            walk_node(consequence, [(branch_idx, "True")])
+            walk_node(consequence, [(branch_idx, "True")], depth + 1)
             if consequence is not None
             else [(branch_idx, "True")]
         )
@@ -189,14 +196,16 @@ def _extract_body_calls_and_flow(
         false_exits: list[tuple[int, str]] = [(branch_idx, "False")]
         for alt in alt_nodes:
             if alt.type == "elif_clause":
-                false_exits = walk_if(alt, false_exits)
+                false_exits = walk_if(alt, false_exits, depth)
             else:
                 alt_body = alt.child_by_field_name("body")
                 if alt_body is not None:
-                    false_exits = walk_node(alt_body, false_exits)
+                    false_exits = walk_node(alt_body, false_exits, depth + 1)
         return then_exits + false_exits
 
-    def walk_node(node: tree_sitter.Node, exits: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    def walk_node(
+        node: tree_sitter.Node, exits: list[tuple[int, str]], depth: int
+    ) -> list[tuple[int, str]]:
         if node.type in ("function_definition", "class_definition", "decorated_definition"):
             return exits
 
@@ -204,11 +213,11 @@ def _extract_body_calls_and_flow(
         if node.type == "block":
             cur = exits
             for child in node.children:
-                cur = walk_node(child, cur)
+                cur = walk_node(child, cur, depth)
             return cur
 
         if node.type == "if_statement":
-            return walk_if(node, exits)
+            return walk_if(node, exits, depth)
 
         if node.type in ("for_statement", "while_statement"):
             if node.type == "for_statement":
@@ -224,33 +233,37 @@ def _extract_body_calls_and_flow(
                 cond = node.child_by_field_name("condition")
                 label = f"while {_compact_label(_node_text(cond, source))}" if cond else "while"
 
-            loop_idx = cfg.add_step("loop", label, line)
+            loop_idx = cfg.add_step("loop", label, line, depth=depth)
             cfg.connect(exits, loop_idx)
             body = node.child_by_field_name("body")
             if body is not None:
-                body_exits = walk_node(body, [(loop_idx, "loop")])
+                body_exits = walk_node(body, [(loop_idx, "loop")], depth + 1)
                 cfg.connect(body_exits, loop_idx)
             return [(loop_idx, "exit")]
 
         if node.type == "try_statement":
-            try_idx = cfg.add_step("try", "try", line)
+            try_idx = cfg.add_step("try", "try", line, depth=depth)
             cfg.connect(exits, try_idx)
             cur = [(try_idx, "")]
             body = node.child_by_field_name("body")
             if body is not None:
-                cur = walk_node(body, cur)
+                cur = walk_node(body, cur, depth + 1)
             return cur
 
         if node.type == "return_statement":
-            cur = _collect_calls(node, source, file_path, caller_name, caller_line, calls, cfg, exits)
-            ret_idx = cfg.add_step("return", _compact_label(_node_text(node, source)), line)
+            cur = _collect_calls(
+                node, source, file_path, caller_name, caller_line, calls, cfg, exits, depth=depth
+            )
+            ret_idx = cfg.add_step("return", _compact_label(_node_text(node, source)), line, depth=depth)
             cfg.connect(cur, ret_idx)
             cfg.edges.append(FlowEdge(src=ret_idx, dst=END_NODE, label=""))
             return []
 
-        return _collect_calls(node, source, file_path, caller_name, caller_line, calls, cfg, exits)
+        return _collect_calls(
+            node, source, file_path, caller_name, caller_line, calls, cfg, exits, depth=depth
+        )
 
-    final_exits = walk_node(body_node, [(START_NODE, "")])
+    final_exits = walk_node(body_node, [(START_NODE, "")], 0)
     cfg.finish(final_exits)
     return cfg.steps, cfg.edges
 

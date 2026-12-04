@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 import json
 import re
 from pathlib import Path
@@ -10,7 +10,7 @@ from typing import Any
 
 import networkx as nx
 
-from codelens.ast_models import FunctionFlow
+from codelens.ast_models import FlowEdge, FunctionFlow
 
 
 def _sanitize_id(raw: str) -> str:
@@ -223,32 +223,88 @@ def generate_structure_diagram(
     return "\n".join(lines)
 
 
-def generate_control_flow_diagram(flow: FunctionFlow) -> str:
-    """Generate a deterministic Mermaid `flowchart TD` for a single FunctionFlow."""
-    lines: list[str] = ["flowchart TD"]
+def _contract_edges_by_nesting(
+    flow: FunctionFlow,
+    max_nesting: int,
+) -> tuple[set[int], list[FlowEdge]]:
+    """Filter steps to `depth < max_nesting` and contract bypassed edges."""
+    kept = {idx for idx, step in enumerate(flow.steps) if step.depth < max_nesting}
+    kept.update({-1, -2})
+
+    adj: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for edge in flow.edges:
+        adj[edge.src].append((edge.dst, edge.label))
+
+    contracted: list[FlowEdge] = []
+    seen: set[tuple[int, int, str]] = set()
+    for src in sorted(kept):
+        if src == -2:
+            continue
+        for first_dst, first_label in adj.get(src, []):
+            if first_dst in kept:
+                key = (src, first_dst, first_label)
+                if key not in seen:
+                    seen.add(key)
+                    contracted.append(FlowEdge(src=src, dst=first_dst, label=first_label))
+                continue
+
+            # BFS through omitted nested steps to find the next kept node(s)
+            visited_omitted = {first_dst}
+            queue = deque([first_dst])
+            while queue:
+                cur = queue.popleft()
+                for nxt, _ in adj.get(cur, []):
+                    if nxt in kept:
+                        key = (src, nxt, first_label)
+                        if key not in seen:
+                            seen.add(key)
+                            contracted.append(FlowEdge(src=src, dst=nxt, label=first_label))
+                    elif nxt not in visited_omitted:
+                        visited_omitted.add(nxt)
+                        queue.append(nxt)
+
+    return kept, contracted
+
+
+def _render_flow_body(
+    flow: FunctionFlow,
+    prefix: str,
+    indent: str,
+    max_nesting: int | None = None,
+) -> list[str]:
+    """Render nodes and edges for one FunctionFlow with a unique ID prefix."""
+    lines: list[str] = []
     start_label = _escape_label(f"{flow.symbol_name} ({flow.file_path}:{flow.start_line})")
-    lines.append(f'    start(["{start_label}"])')
+    lines.append(f'{indent}{prefix}start(["{start_label}"])')
+
+    if max_nesting is not None and max_nesting > 0 and flow.edges:
+        kept, edges_to_render = _contract_edges_by_nesting(flow, max_nesting)
+    else:
+        kept = set(range(len(flow.steps))) | {-1, -2}
+        edges_to_render = list(flow.edges)
 
     for idx, step in enumerate(flow.steps):
-        step_id = f"s{idx}"
+        if idx not in kept:
+            continue
+        step_id = f"{prefix}s{idx}"
         label = _escape_label(f"L{step.line}: {step.label}")
         if step.kind in ("branch", "loop"):
-            lines.append(f'    {step_id}{{"{label}"}}')
+            lines.append(f'{indent}{step_id}{{"{label}"}}')
         else:
-            lines.append(f'    {step_id}["{label}"]')
+            lines.append(f'{indent}{step_id}["{label}"]')
 
-    lines.append('    done(["End"])')
+    lines.append(f'{indent}{prefix}done(["End"])')
 
     def _node_name(idx: int) -> str:
         if idx == -1:
-            return "start"
+            return f"{prefix}start"
         if idx == -2:
-            return "done"
-        return f"s{idx}"
+            return f"{prefix}done"
+        return f"{prefix}s{idx}"
 
-    if flow.edges:
+    if edges_to_render:
         seen: set[tuple[int, int, str]] = set()
-        for edge in flow.edges:
+        for edge in edges_to_render:
             key = (edge.src, edge.dst, edge.label)
             if key in seen:
                 continue
@@ -256,16 +312,91 @@ def generate_control_flow_diagram(flow: FunctionFlow) -> str:
             src_id = _node_name(edge.src)
             dst_id = _node_name(edge.dst)
             if edge.label:
-                lines.append(f"    {src_id} -->|{edge.label}| {dst_id}")
+                lines.append(f"{indent}{src_id} -->|{edge.label}| {dst_id}")
             else:
-                lines.append(f"    {src_id} --> {dst_id}")
+                lines.append(f"{indent}{src_id} --> {dst_id}")
     else:
-        prev_id = "start"
-        for idx in range(len(flow.steps)):
-            step_id = f"s{idx}"
-            lines.append(f"    {prev_id} --> {step_id}")
+        prev_id = f"{prefix}start"
+        for idx in sorted(i for i in kept if i >= 0):
+            step_id = f"{prefix}s{idx}"
+            lines.append(f"{indent}{prev_id} --> {step_id}")
             prev_id = step_id
-        lines.append(f"    {prev_id} --> done")
+        lines.append(f"{indent}{prev_id} --> {prefix}done")
+
+    return lines
+
+
+def generate_control_flow_diagram(
+    flow: FunctionFlow,
+    max_nesting: int | None = None,
+) -> str:
+    """Generate a deterministic Mermaid `flowchart TD` for a single FunctionFlow."""
+    lines: list[str] = ["flowchart TD"]
+    lines.extend(_render_flow_body(flow, prefix="", indent="    ", max_nesting=max_nesting))
+    return "\n".join(lines)
+
+
+def generate_expanded_flow_diagram(
+    graph: nx.MultiDiGraph,
+    flows_by_id: dict[str, FunctionFlow],
+    root_flow: FunctionFlow,
+    depth: int = 1,
+) -> str:
+    """Generate a `flowchart TD` expanding called internal functions up to `depth` hops."""
+    if depth <= 0:
+        return generate_control_flow_diagram(
+            root_flow,
+            max_nesting=abs(depth) if depth < 0 else None,
+        )
+
+    root_id = f"sym:{root_flow.file_path}:{root_flow.symbol_name}:{root_flow.start_line}"
+    if root_id not in flows_by_id:
+        return generate_control_flow_diagram(root_flow)
+
+    lines: list[str] = ["flowchart TD"]
+    visited: dict[str, str] = {root_id: "f0_"}
+    queue: deque[tuple[str, int]] = deque([(root_id, 0)])
+    call_links: list[tuple[str, str]] = []
+
+    while queue:
+        cur_id, cur_depth = queue.popleft()
+        cur_prefix = visited[cur_id]
+        cur_flow = flows_by_id[cur_id]
+
+        sg_title = _escape_label(f"{cur_flow.symbol_name} ({cur_flow.file_path}:{cur_flow.start_line})")
+        lines.append(f'    subgraph {cur_prefix}box["{sg_title}"]')
+        lines.extend(_render_flow_body(cur_flow, prefix=cur_prefix, indent="        "))
+        lines.append("    end")
+
+        if cur_depth >= depth or cur_id not in graph:
+            continue
+
+        for _, dst_id, attrs in sorted(
+            graph.out_edges(cur_id, data=True),
+            key=lambda e: (e[2].get("line") or 0, e[1]),
+        ):
+            if attrs.get("kind") != "CALLS" or dst_id not in flows_by_id:
+                continue
+            if dst_id not in visited:
+                visited[dst_id] = f"f{len(visited)}_"
+                queue.append((dst_id, cur_depth + 1))
+
+            callee_prefix = visited[dst_id]
+            call_line = attrs.get("line")
+            callee_name = graph.nodes[dst_id].get("name") or ""
+            # Match the call step node at call_line if available
+            matched_step = next(
+                (
+                    f"{cur_prefix}s{idx}"
+                    for idx, step in enumerate(cur_flow.steps)
+                    if step.kind == "call" and step.line == call_line and callee_name in step.label
+                ),
+                f"{cur_prefix}start",
+            )
+            call_links.append((matched_step, f"{callee_prefix}start"))
+
+    for src_node, dst_node in sorted(set(call_links)):
+        lines.append(f"    {src_node} -.->|calls| {dst_node}")
 
     return "\n".join(lines)
 

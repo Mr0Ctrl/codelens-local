@@ -159,19 +159,54 @@ def test_generate_structure_diagram_with_and_without_deps(
     assert "-->|import|" not in out_clean
 
     # With --with-deps overlays internal import arrow
-    assert (
-        main(
-            [
-                "diagram",
-                str(tmp_path),
-                "--type",
-                "structure",
-                "--path",
-                "src",
-                "--with-deps",
-            ]
-        )
-        == 0
-    )
+    assert main(
+        [
+            "diagram",
+            str(tmp_path),
+            "--type",
+            "structure",
+            "--path",
+            "src",
+            "--with-deps",
+        ]
+    ) == 0
     out_deps = capsys.readouterr().out
     assert "-->|import|" in out_deps
+
+
+def test_flow_diagram_positive_and_negative_depth(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--depth > 0 expands called functions; --depth < 0 caps nesting depth."""
+    (tmp_path / "pipeline.py").write_text(
+        "def leaf(v: int) -> int:\n"
+        "    return v + 1\n\n"
+        "def outer(flag: bool, x: int) -> int:\n"
+        "    if flag:\n"
+        "        if x > 0:\n"
+        "            return leaf(x)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    assert main(["index", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    # Positive depth=1 expands leaf() inside its own subgraph
+    assert (
+        main(["diagram", str(tmp_path), "--type", "flow", "--symbol", "outer", "--depth", "1"])
+        == 0
+    )
+    out_pos = capsys.readouterr().out
+    assert "subgraph f0_box" in out_pos
+    assert "subgraph f1_box" in out_pos
+    assert "-.->|calls| f1_start" in out_pos
+
+    # Negative depth=-1 keeps only depth 0 (outer `if flag` and `return 0`), collapsing inner `if x > 0`
+    assert (
+        main(["diagram", str(tmp_path), "--type", "flow", "--symbol", "outer", "--depth", "-1"])
+        == 0
+    )
+    out_neg = capsys.readouterr().out
+    assert "if flag" in out_neg
+    assert "if x > 0" not in out_neg
+    assert "return 0" in out_neg

@@ -15,10 +15,10 @@ class CFGBuilder:
         self.steps: list[ControlFlowStep] = []
         self.edges: list[FlowEdge] = []
 
-    def add_step(self, kind: str, label: str, line: int) -> int:
+    def add_step(self, kind: str, label: str, line: int, depth: int = 0) -> int:
         """Append a control-flow step and return its 0-based index."""
         idx = len(self.steps)
-        self.steps.append(ControlFlowStep(kind=kind, label=label, line=line))
+        self.steps.append(ControlFlowStep(kind=kind, label=label, line=line, depth=depth))
         return idx
 
     def connect(self, exits: list[tuple[int, str]], target: int) -> None:

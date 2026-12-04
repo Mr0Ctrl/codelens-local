@@ -65,6 +65,7 @@ class ControlFlowStep:
     kind: str
     label: str
     line: int
+    depth: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize control-flow step to a JSON-compatible dictionary."""

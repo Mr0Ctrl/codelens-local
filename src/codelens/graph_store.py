@@ -484,6 +484,7 @@ def load_flows_db(
                     kind=item["kind"],
                     label=item["label"],
                     line=item["line"],
+                    depth=item.get("depth", 0),
                 )
                 for item in raw_steps
             ]
