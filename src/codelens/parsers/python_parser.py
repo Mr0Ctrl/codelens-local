@@ -7,7 +7,14 @@ from pathlib import Path
 import tree_sitter
 import tree_sitter_python
 
-from codelens.ast_models import ImportRef, ParsedFile, Symbol
+from codelens.ast_models import (
+    CallRef,
+    ControlFlowStep,
+    FunctionFlow,
+    ImportRef,
+    ParsedFile,
+    Symbol,
+)
 
 _PY_LANGUAGE = tree_sitter.Language(tree_sitter_python.language())
 
@@ -15,6 +22,14 @@ _PY_LANGUAGE = tree_sitter.Language(tree_sitter_python.language())
 def _node_text(node: tree_sitter.Node, source: bytes) -> str:
     """Decode the exact source slice for a Tree-Sitter node."""
     return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _compact_label(text: str, max_len: int = 60) -> str:
+    """Collapse whitespace and bound label length for readable flow steps."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 3] + "..."
 
 
 def _extract_parameters(func_node: tree_sitter.Node, source: bytes) -> list[str]:
@@ -80,7 +95,6 @@ def _extract_imports(
         if module_node is not None:
             target = _node_text(module_node, source)
         else:
-            # Handle relative imports like `from . import foo`
             dots = [
                 _node_text(c, source)
                 for c in node.children
@@ -97,15 +111,93 @@ def _extract_imports(
         )
 
 
+def _extract_body_calls_and_flow(
+    body_node: tree_sitter.Node,
+    source: bytes,
+    file_path: str,
+    caller_name: str,
+    caller_line: int,
+    calls: list[CallRef],
+    steps: list[ControlFlowStep],
+) -> None:
+    """Walk a Python function body to extract calls and control-flow steps."""
+
+    def visit(node: tree_sitter.Node) -> None:
+        if node.type in ("function_definition", "class_definition", "decorated_definition"):
+            return
+
+        line = node.start_point.row + 1
+        if node.type == "if_statement":
+            cond = node.child_by_field_name("condition")
+            label = f"if {_compact_label(_node_text(cond, source))}" if cond else "if"
+            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
+        elif node.type == "elif_clause":
+            cond = node.child_by_field_name("condition")
+            label = f"elif {_compact_label(_node_text(cond, source))}" if cond else "elif"
+            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
+        elif node.type == "else_clause":
+            steps.append(ControlFlowStep(kind="branch", label="else", line=line))
+        elif node.type == "for_statement":
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left and right:
+                label = f"for {_compact_label(_node_text(left, source))} in {_compact_label(_node_text(right, source))}"
+            else:
+                label = "for"
+            steps.append(ControlFlowStep(kind="loop", label=_compact_label(label), line=line))
+        elif node.type == "while_statement":
+            cond = node.child_by_field_name("condition")
+            label = f"while {_compact_label(_node_text(cond, source))}" if cond else "while"
+            steps.append(ControlFlowStep(kind="loop", label=label, line=line))
+        elif node.type == "try_statement":
+            steps.append(ControlFlowStep(kind="try", label="try", line=line))
+        elif node.type == "return_statement":
+            steps.append(
+                ControlFlowStep(
+                    kind="return",
+                    label=_compact_label(_node_text(node, source)),
+                    line=line,
+                )
+            )
+        elif node.type == "call":
+            fn_node = node.child_by_field_name("function")
+            if fn_node is not None:
+                callee = _compact_label(_node_text(fn_node, source), max_len=80)
+                calls.append(
+                    CallRef(
+                        caller_name=caller_name,
+                        caller_line=caller_line,
+                        callee_name=callee,
+                        file_path=file_path,
+                        line=line,
+                    )
+                )
+                steps.append(
+                    ControlFlowStep(
+                        kind="call",
+                        label=f"call {callee}()",
+                        line=line,
+                    )
+                )
+
+        for child in node.children:
+            visit(child)
+
+    for child in body_node.children:
+        visit(child)
+
+
 def _walk_block(
     node: tree_sitter.Node,
     source: bytes,
     file_path: str,
     symbols: list[Symbol],
     imports: list[ImportRef],
+    calls: list[CallRef],
+    flows: list[FunctionFlow],
     parent_class: str | None = None,
 ) -> None:
-    """Recursively extract symbols and imports from a Python AST block."""
+    """Recursively extract symbols, imports, calls, and control flow from a Python block."""
     for child in node.children:
         target = child
         span_node = child
@@ -123,13 +215,15 @@ def _walk_block(
             return_node = target.child_by_field_name("return_type")
             return_type = _node_text(return_node, source) if return_node else None
             kind = "method" if parent_class is not None else "function"
+            start_line = span_node.start_point.row + 1
+            qual_name = f"{parent_class}::{name}" if parent_class else name
 
             symbols.append(
                 Symbol(
                     name=name,
                     kind=kind,
                     file_path=file_path,
-                    start_line=span_node.start_point.row + 1,
+                    start_line=start_line,
                     end_line=span_node.end_point.row + 1,
                     start_byte=span_node.start_byte,
                     end_byte=span_node.end_byte,
@@ -140,7 +234,34 @@ def _walk_block(
             )
             body = target.child_by_field_name("body")
             if body is not None:
-                _walk_block(body, source, file_path, symbols, imports, parent_class=None)
+                steps: list[ControlFlowStep] = []
+                _extract_body_calls_and_flow(
+                    body,
+                    source,
+                    file_path,
+                    caller_name=qual_name,
+                    caller_line=start_line,
+                    calls=calls,
+                    steps=steps,
+                )
+                flows.append(
+                    FunctionFlow(
+                        symbol_name=qual_name,
+                        file_path=file_path,
+                        start_line=start_line,
+                        steps=steps,
+                    )
+                )
+                _walk_block(
+                    body,
+                    source,
+                    file_path,
+                    symbols,
+                    imports,
+                    calls,
+                    flows,
+                    parent_class=None,
+                )
 
         elif target.type == "class_definition":
             name_node = target.child_by_field_name("name")
@@ -168,6 +289,8 @@ def _walk_block(
                     file_path,
                     symbols,
                     imports,
+                    calls,
+                    flows,
                     parent_class=class_name,
                 )
 
@@ -176,20 +299,24 @@ def _walk_block(
 
 
 def parse_python_source(source: bytes | str, file_path: str = "<memory>") -> ParsedFile:
-    """Parse Python source code into symbols and import references."""
+    """Parse Python source code into symbols, imports, calls, and control flows."""
     raw = source.encode("utf-8") if isinstance(source, str) else source
     parser = tree_sitter.Parser(_PY_LANGUAGE)
     tree = parser.parse(raw)
 
     symbols: list[Symbol] = []
     imports: list[ImportRef] = []
-    _walk_block(tree.root_node, raw, file_path, symbols, imports)
+    calls: list[CallRef] = []
+    flows: list[FunctionFlow] = []
+    _walk_block(tree.root_node, raw, file_path, symbols, imports, calls, flows)
 
     return ParsedFile(
         file_path=file_path,
         language="python",
         symbols=symbols,
         imports=imports,
+        calls=calls,
+        flows=flows,
     )
 
 

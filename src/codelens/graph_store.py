@@ -11,7 +11,7 @@ from typing import Any
 
 import networkx as nx
 
-from codelens.ast_models import ParsedFile, Symbol
+from codelens.ast_models import ControlFlowStep, FunctionFlow, ParsedFile, Symbol
 
 
 @dataclass(frozen=True)
@@ -75,8 +75,11 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
     graph = nx.MultiDiGraph()
     known_files = {pf.file_path for pf in parsed_files}
 
-    # Index class/struct symbols by name and qualified name for INHERITS resolution.
+    # Index class/struct symbols by name and qualified name for INHERITS resolution,
+    # and callable symbols (function/method) for CALLS resolution.
     type_nodes_by_name: dict[str, list[str]] = {}
+    callable_by_exact: dict[tuple[str, str, int], str] = {}
+    callable_by_name: dict[str, list[str]] = {}
     scope_nodes: dict[tuple[str, str], str] = {}
 
     for pf in parsed_files:
@@ -119,6 +122,10 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
             if sym.kind in ("class", "struct"):
                 type_nodes_by_name.setdefault(sym.name, []).append(s_id)
                 type_nodes_by_name.setdefault(qual, []).append(s_id)
+            if sym.kind in ("function", "method"):
+                callable_by_exact[(pf.file_path, qual, sym.start_line)] = s_id
+                callable_by_name.setdefault(sym.name, []).append(s_id)
+                callable_by_name.setdefault(qual, []).append(s_id)
 
     for pf in parsed_files:
         f_id = _file_node_id(pf.file_path)
@@ -207,6 +214,55 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
                 line=imp.line,
             )
 
+        # CALLS edges (caller function/method -> callee function/method or ext:func)
+        for call in pf.calls:
+            caller_id = callable_by_exact.get(
+                (call.file_path, call.caller_name, call.caller_line)
+            )
+            if caller_id is None:
+                continue
+
+            callee_simple = (
+                call.callee_name.rsplit(".", 1)[-1]
+                .rsplit("->", 1)[-1]
+                .rsplit("::", 1)[-1]
+            )
+            candidates = callable_by_name.get(call.callee_name) or callable_by_name.get(
+                callee_simple
+            )
+            if candidates:
+                # Prefer a callee defined in the same file when ambiguous.
+                same_file = [
+                    cid for cid in candidates if graph.nodes[cid].get("file_path") == pf.file_path
+                ]
+                dst_id = same_file[0] if same_file else candidates[0]
+            else:
+                dst_id = f"ext:func:{call.callee_name}"
+                if dst_id not in graph:
+                    graph.add_node(
+                        dst_id,
+                        kind="external_function",
+                        name=call.callee_name,
+                        language=pf.language,
+                        file_path=None,
+                        start_line=None,
+                        end_line=None,
+                        start_byte=None,
+                        end_byte=None,
+                        parent=None,
+                        parameters=[],
+                        return_type=None,
+                        bases=[],
+                    )
+
+            graph.add_edge(
+                caller_id,
+                dst_id,
+                kind="CALLS",
+                file_path=call.file_path,
+                line=call.line,
+            )
+
     return graph
 
 
@@ -214,6 +270,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     """Create SQLite tables for the code graph."""
     conn.executescript(
         """
+        DROP TABLE IF EXISTS flows;
         DROP TABLE IF EXISTS edges;
         DROP TABLE IF EXISTS nodes;
         DROP TABLE IF EXISTS files;
@@ -254,6 +311,16 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX idx_edges_dst ON edges(dst);
         CREATE INDEX idx_edges_kind ON edges(kind);
         CREATE INDEX idx_nodes_name ON nodes(name);
+
+        CREATE TABLE flows (
+            symbol_id TEXT PRIMARY KEY,
+            symbol_name TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            steps_json TEXT NOT NULL,
+            FOREIGN KEY (symbol_id) REFERENCES nodes(id)
+        );
+        CREATE INDEX idx_flows_name ON flows(symbol_name);
         """
     )
 
@@ -311,6 +378,25 @@ def save_graph_db(db_path: Path, parsed_files: list[ParsedFile]) -> GraphStats:
             "INSERT INTO edges (src, dst, kind, file_path, line) VALUES (?, ?, ?, ?, ?)",
             edge_rows,
         )
+
+        flow_rows = [
+            (
+                f"sym:{flow.file_path}:{flow.symbol_name}:{flow.start_line}",
+                flow.symbol_name,
+                flow.file_path,
+                flow.start_line,
+                json.dumps([step.to_dict() for step in flow.steps]),
+            )
+            for pf in parsed_files
+            for flow in pf.flows
+        ]
+        conn.executemany(
+            """
+            INSERT INTO flows (symbol_id, symbol_name, file_path, start_line, steps_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            flow_rows,
+        )
         conn.commit()
 
     return GraphStats(
@@ -357,6 +443,50 @@ def load_graph_db(db_path: Path) -> nx.MultiDiGraph:
             )
 
     return graph
+
+
+def load_flows_db(
+    db_path: Path,
+    symbol_name: str | None = None,
+) -> list[FunctionFlow]:
+    """Load persisted function control-flow sequences from SQLite."""
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Graph database not found: {db_path}")
+
+    flows: list[FunctionFlow] = []
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        if symbol_name is None:
+            rows = conn.execute(
+                "SELECT symbol_name, file_path, start_line, steps_json "
+                "FROM flows ORDER BY file_path, start_line"
+            )
+        else:
+            rows = conn.execute(
+                "SELECT symbol_name, file_path, start_line, steps_json "
+                "FROM flows WHERE symbol_name = ? OR symbol_name LIKE ? "
+                "ORDER BY file_path, start_line",
+                (symbol_name, f"%::{symbol_name}"),
+            )
+        for row in rows:
+            raw_steps = json.loads(row["steps_json"])
+            steps = [
+                ControlFlowStep(
+                    kind=item["kind"],
+                    label=item["label"],
+                    line=item["line"],
+                )
+                for item in raw_steps
+            ]
+            flows.append(
+                FunctionFlow(
+                    symbol_name=row["symbol_name"],
+                    file_path=row["file_path"],
+                    start_line=row["start_line"],
+                    steps=steps,
+                )
+            )
+    return flows
 
 
 def find_matching_nodes(graph: nx.MultiDiGraph, query: str) -> list[str]:

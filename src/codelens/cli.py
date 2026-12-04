@@ -10,7 +10,12 @@ from typing import Sequence
 
 from codelens import __version__
 from codelens.ast_models import ParsedFile
-from codelens.graph_store import load_graph_db, query_k_hop, save_graph_db
+from codelens.graph_store import (
+    load_flows_db,
+    load_graph_db,
+    query_k_hop,
+    save_graph_db,
+)
 from codelens.parsers.c_cpp_parser import parse_c_cpp_file
 from codelens.parsers.python_parser import parse_python_file
 from codelens.scanner import scan_repository
@@ -107,6 +112,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Output graph query results as JSON.",
+    )
+
+    flow_parser = subparsers.add_parser(
+        "flow",
+        help="Inspect extracted control-flow sequences from .codelens/graph.db.",
+    )
+    flow_parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    flow_parser.add_argument(
+        "--symbol",
+        "-s",
+        default=None,
+        help="Filter control-flow sequences by function or method name.",
+    )
+    flow_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output control-flow sequences as JSON.",
     )
 
     return parser
@@ -268,6 +295,34 @@ def _cmd_graph(repo_path: str, query: str | None, hops: int, as_json: bool) -> i
     return 0
 
 
+def _cmd_flow(repo_path: str, symbol: str | None, as_json: bool) -> int:
+    """Execute the `codelens flow` subcommand."""
+    db_path = Path(repo_path).resolve() / ".codelens" / "graph.db"
+    try:
+        flows = load_flows_db(db_path, symbol_name=symbol)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps([f.to_dict() for f in flows], indent=2))
+        return 0
+
+    if not flows:
+        msg = f"No control-flow entries found for {symbol!r}." if symbol else "No control-flow entries found."
+        print(msg)
+        return 0
+
+    for flow in flows:
+        print(f"{flow.symbol_name} ({flow.file_path}:{flow.start_line})")
+        if not flow.steps:
+            print("  (empty body)")
+            continue
+        for step in flow.steps:
+            print(f"  L{step.line}: [{step.kind}] {step.label}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CodeLens-Local CLI and return an exit code."""
     parser = build_parser()
@@ -281,6 +336,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_index(args.repo_path, args.json)
     if args.command == "graph":
         return _cmd_graph(args.repo_path, args.query, args.hops, args.json)
+    if args.command == "flow":
+        return _cmd_flow(args.repo_path, args.symbol, args.json)
 
     parser.print_help()
     return 0

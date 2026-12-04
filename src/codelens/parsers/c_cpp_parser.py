@@ -8,7 +8,14 @@ import tree_sitter
 import tree_sitter_c
 import tree_sitter_cpp
 
-from codelens.ast_models import ImportRef, ParsedFile, Symbol
+from codelens.ast_models import (
+    CallRef,
+    ControlFlowStep,
+    FunctionFlow,
+    ImportRef,
+    ParsedFile,
+    Symbol,
+)
 
 _C_LANGUAGE = tree_sitter.Language(tree_sitter_c.language())
 _CPP_LANGUAGE = tree_sitter.Language(tree_sitter_cpp.language())
@@ -17,6 +24,14 @@ _CPP_LANGUAGE = tree_sitter.Language(tree_sitter_cpp.language())
 def _node_text(node: tree_sitter.Node, source: bytes) -> str:
     """Decode the exact source slice for a Tree-Sitter node."""
     return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _compact_label(text: str, max_len: int = 60) -> str:
+    """Collapse whitespace and bound label length for readable flow steps."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 3] + "..."
 
 
 def _find_descendant(node: tree_sitter.Node, node_type: str) -> tree_sitter.Node | None:
@@ -134,16 +149,89 @@ def _qualify_parent(current_parent: str | None, name: str) -> str:
     return f"{current_parent}::{name}" if current_parent else name
 
 
+def _extract_body_calls_and_flow(
+    body_node: tree_sitter.Node,
+    source: bytes,
+    file_path: str,
+    caller_name: str,
+    caller_line: int,
+    calls: list[CallRef],
+    steps: list[ControlFlowStep],
+) -> None:
+    """Walk a C/C++ compound_statement to extract calls and control-flow steps."""
+
+    def visit(node: tree_sitter.Node) -> None:
+        if node.type in ("function_definition", "class_specifier", "struct_specifier"):
+            return
+
+        line = node.start_point.row + 1
+        if node.type == "if_statement":
+            cond = node.child_by_field_name("condition")
+            label = f"if {_compact_label(_node_text(cond, source))}" if cond else "if"
+            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
+        elif node.type == "else_clause":
+            steps.append(ControlFlowStep(kind="branch", label="else", line=line))
+        elif node.type == "switch_statement":
+            cond = node.child_by_field_name("condition")
+            label = f"switch {_compact_label(_node_text(cond, source))}" if cond else "switch"
+            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
+        elif node.type in ("for_statement", "for_range_loop"):
+            steps.append(ControlFlowStep(kind="loop", label="for", line=line))
+        elif node.type in ("while_statement", "do_statement"):
+            cond = node.child_by_field_name("condition")
+            prefix = "do-while" if node.type == "do_statement" else "while"
+            label = f"{prefix} {_compact_label(_node_text(cond, source))}" if cond else prefix
+            steps.append(ControlFlowStep(kind="loop", label=label, line=line))
+        elif node.type == "try_statement":
+            steps.append(ControlFlowStep(kind="try", label="try", line=line))
+        elif node.type == "return_statement":
+            steps.append(
+                ControlFlowStep(
+                    kind="return",
+                    label=_compact_label(_node_text(node, source).rstrip(";")),
+                    line=line,
+                )
+            )
+        elif node.type == "call_expression":
+            fn_node = node.child_by_field_name("function")
+            if fn_node is not None:
+                callee = _compact_label(_node_text(fn_node, source), max_len=80)
+                calls.append(
+                    CallRef(
+                        caller_name=caller_name,
+                        caller_line=caller_line,
+                        callee_name=callee,
+                        file_path=file_path,
+                        line=line,
+                    )
+                )
+                steps.append(
+                    ControlFlowStep(
+                        kind="call",
+                        label=f"call {callee}()",
+                        line=line,
+                    )
+                )
+
+        for child in node.children:
+            visit(child)
+
+    for child in body_node.children:
+        visit(child)
+
+
 def _walk_nodes(
     node: tree_sitter.Node,
     source: bytes,
     file_path: str,
     symbols: list[Symbol],
     imports: list[ImportRef],
+    calls: list[CallRef],
+    flows: list[FunctionFlow],
     parent_scope: str | None = None,
     in_class_or_struct: bool = False,
 ) -> None:
-    """Recursively extract C/C++ symbols and #include references."""
+    """Recursively extract C/C++ symbols, #includes, calls, and control flow."""
     for child in node.children:
         if child.type == "preproc_include":
             _extract_include(child, source, file_path, imports)
@@ -172,6 +260,8 @@ def _walk_nodes(
                     file_path,
                     symbols,
                     imports,
+                    calls,
+                    flows,
                     parent_scope=_qualify_parent(parent_scope, ns_name),
                     in_class_or_struct=False,
                 )
@@ -180,7 +270,6 @@ def _walk_nodes(
         if child.type in ("class_specifier", "struct_specifier"):
             name_node = child.child_by_field_name("name")
             body = child.child_by_field_name("body")
-            # Skip forward declarations without a body
             if name_node is None or body is None:
                 continue
             type_name = _node_text(name_node, source)
@@ -204,6 +293,8 @@ def _walk_nodes(
                 file_path,
                 symbols,
                 imports,
+                calls,
+                flows,
                 parent_scope=_qualify_parent(parent_scope, type_name),
                 in_class_or_struct=True,
             )
@@ -216,6 +307,8 @@ def _walk_nodes(
                 file_path,
                 symbols,
                 imports,
+                calls,
+                flows,
                 parent_scope=parent_scope,
                 in_class_or_struct=in_class_or_struct,
             )
@@ -234,12 +327,13 @@ def _walk_nodes(
                 resolved_parent is not None and resolved_parent != parent_scope
             )
             kind = "method" if is_method else "function"
+            start_line = child.start_point.row + 1
             symbols.append(
                 Symbol(
                     name=name,
                     kind=kind,
                     file_path=file_path,
-                    start_line=child.start_point.row + 1,
+                    start_line=start_line,
                     end_line=child.end_point.row + 1,
                     start_byte=child.start_byte,
                     end_byte=child.end_byte,
@@ -248,6 +342,28 @@ def _walk_nodes(
                     parent=resolved_parent,
                 )
             )
+            if child.type == "function_definition":
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    qual_name = f"{resolved_parent}::{name}" if resolved_parent else name
+                    steps: list[ControlFlowStep] = []
+                    _extract_body_calls_and_flow(
+                        body,
+                        source,
+                        file_path,
+                        caller_name=qual_name,
+                        caller_line=start_line,
+                        calls=calls,
+                        steps=steps,
+                    )
+                    flows.append(
+                        FunctionFlow(
+                            symbol_name=qual_name,
+                            file_path=file_path,
+                            start_line=start_line,
+                            steps=steps,
+                        )
+                    )
 
 
 def parse_c_cpp_source(
@@ -255,7 +371,7 @@ def parse_c_cpp_source(
     language: str = "cpp",
     file_path: str = "<memory>",
 ) -> ParsedFile:
-    """Parse C or C++ source code into symbols and #include references."""
+    """Parse C or C++ source code into symbols, #includes, calls, and flows."""
     if language not in ("c", "cpp"):
         raise ValueError(f"Unsupported C/C++ language tag: {language!r}")
 
@@ -266,13 +382,17 @@ def parse_c_cpp_source(
 
     symbols: list[Symbol] = []
     imports: list[ImportRef] = []
-    _walk_nodes(tree.root_node, raw, file_path, symbols, imports)
+    calls: list[CallRef] = []
+    flows: list[FunctionFlow] = []
+    _walk_nodes(tree.root_node, raw, file_path, symbols, imports, calls, flows)
 
     return ParsedFile(
         file_path=file_path,
         language=language,
         symbols=symbols,
         imports=imports,
+        calls=calls,
+        flows=flows,
     )
 
 

@@ -1,4 +1,4 @@
-"""Shared AST data models for extracted symbols and dependencies."""
+"""Shared AST data models for extracted symbols, dependencies, calls, and flows."""
 
 from __future__ import annotations
 
@@ -42,6 +42,53 @@ class ImportRef:
 
 
 @dataclass(frozen=True)
+class CallRef:
+    """Represents a function or method call inside a function body."""
+
+    caller_name: str
+    caller_line: int
+    callee_name: str
+    file_path: str
+    line: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize call reference to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ControlFlowStep:
+    """Represents a single control-flow step inside a function body."""
+
+    kind: str
+    label: str
+    line: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize control-flow step to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class FunctionFlow:
+    """Represents the ordered control-flow sequence for a function or method."""
+
+    symbol_name: str
+    file_path: str
+    start_line: int
+    steps: list[ControlFlowStep] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize function control flow to a JSON-compatible dictionary."""
+        return {
+            "symbol_name": self.symbol_name,
+            "file_path": self.file_path,
+            "start_line": self.start_line,
+            "steps": [step.to_dict() for step in self.steps],
+        }
+
+
+@dataclass(frozen=True)
 class ParsedFile:
     """Aggregated AST extraction result for a single source file."""
 
@@ -49,6 +96,8 @@ class ParsedFile:
     language: str
     symbols: list[Symbol] = field(default_factory=list)
     imports: list[ImportRef] = field(default_factory=list)
+    calls: list[CallRef] = field(default_factory=list)
+    flows: list[FunctionFlow] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize parsed file result to a JSON-compatible dictionary."""
@@ -57,4 +106,6 @@ class ParsedFile:
             "language": self.language,
             "symbols": [s.to_dict() for s in self.symbols],
             "imports": [i.to_dict() for i in self.imports],
+            "calls": [c.to_dict() for c in self.calls],
+            "flows": [f.to_dict() for f in self.flows],
         }
