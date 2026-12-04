@@ -167,3 +167,46 @@ def test_cli_graph_and_diagram_exclude_external_by_default(
     assert main(["diagram", str(tmp_path), "--type", "deps", "--include-external"]) == 0
     d_ext = capsys.readouterr().out
     assert "json" in d_ext
+
+
+def test_init_py_relative_and_submodule_imports_resolve(tmp_path: Path) -> None:
+    """Resolves `from . import submod`, `from .core import X`, `from .. import Y`, and `from pkg import submod`."""
+    (tmp_path / "pkg" / "sub").mkdir(parents=True)
+    (tmp_path / "pkg" / "core.py").write_text("class Engine:\n    pass\n", encoding="utf-8")
+    (tmp_path / "pkg" / "utils.py").write_text("def util() -> None:\n    pass\n", encoding="utf-8")
+    (tmp_path / "pkg" / "__init__.py").write_text(
+        "from .core import Engine\nfrom . import utils\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pkg" / "sub" / "worker.py").write_text(
+        "from ..utils import util\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text(
+        "from pkg import utils, Engine\n",
+        encoding="utf-8",
+    )
+
+    assert main(["index", str(tmp_path)]) == 0
+    graph = load_graph_db(tmp_path / ".codelens" / "graph.db")
+
+    init_edges = {
+        dst
+        for _, dst, attrs in graph.out_edges("file:pkg/__init__.py", data=True)
+        if attrs["kind"] == "IMPORTS"
+    }
+    assert init_edges == {"file:pkg/core.py", "file:pkg/utils.py"}
+
+    worker_edges = {
+        dst
+        for _, dst, attrs in graph.out_edges("file:pkg/sub/worker.py", data=True)
+        if attrs["kind"] == "IMPORTS"
+    }
+    assert worker_edges == {"file:pkg/utils.py"}
+
+    app_edges = {
+        dst
+        for _, dst, attrs in graph.out_edges("file:app.py", data=True)
+        if attrs["kind"] == "IMPORTS"
+    }
+    assert app_edges == {"file:pkg/utils.py", "file:pkg/__init__.py"}

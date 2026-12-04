@@ -35,6 +35,7 @@ class ImportRef:
     kind: str
     file_path: str
     line: int
+    names: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize import reference to a JSON-compatible dictionary."""

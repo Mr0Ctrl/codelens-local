@@ -11,7 +11,7 @@ from typing import Any
 
 import networkx as nx
 
-from codelens.ast_models import ControlFlowStep, FlowEdge, FunctionFlow, ParsedFile, Symbol
+from codelens.ast_models import ControlFlowStep, FlowEdge, FunctionFlow, ImportRef, ParsedFile, Symbol
 
 
 @dataclass(frozen=True)
@@ -52,12 +52,10 @@ def _resolve_include_target(target: str, known_files: set[str]) -> str:
     return f"ext:header:{target}"
 
 
-def _resolve_import_target(target: str, known_files: set[str]) -> str:
-    """Resolve a Python import dotted module name to a repository file if possible."""
-    if target.startswith("."):
-        return f"ext:module:{target}"
-
-    rel_mod = target.replace(".", "/")
+def _match_module_path(rel_mod: str, known_files: set[str]) -> str | None:
+    """Match a slash-separated module path against known `.py` or `__init__.py` files."""
+    if not rel_mod:
+        return None
     candidates = (f"{rel_mod}.py", f"{rel_mod}/__init__.py")
     for candidate in candidates:
         if candidate in known_files:
@@ -66,8 +64,59 @@ def _resolve_import_target(target: str, known_files: set[str]) -> str:
         matches = sorted(path for path in known_files if path.endswith(suffix))
         if matches:
             return _file_node_id(matches[0])
+    return None
 
-    return f"ext:module:{target}"
+
+def _resolve_import_targets(imp: ImportRef, known_files: set[str]) -> list[str]:
+    """Resolve a Python ImportRef (including relative and __init__.py re-exports)."""
+    target = imp.target
+    if target.startswith("."):
+        dots = len(target) - len(target.lstrip("."))
+        remainder = target[dots:].replace(".", "/")
+
+        base_dir = Path(imp.file_path).parent
+        for _ in range(dots - 1):
+            base_dir = base_dir.parent
+
+        base_prefix = "" if str(base_dir) == "." else base_dir.as_posix()
+        rel_mod = f"{base_prefix}/{remainder}".strip("/") if remainder else base_prefix
+
+        resolved: list[str] = []
+        # Check `from . import submod` or `from .pkg import submod`
+        for name in imp.names:
+            sub_mod = f"{rel_mod}/{name.replace('.', '/')}".strip("/")
+            hit = _match_module_path(sub_mod, known_files)
+            if hit:
+                resolved.append(hit)
+
+        if resolved:
+            return list(dict.fromkeys(resolved))
+
+        # Otherwise resolve the module itself (e.g., `from .core import Engine` -> core.py)
+        if rel_mod:
+            hit = _match_module_path(rel_mod, known_files)
+            if hit:
+                return [hit]
+        return [f"ext:module:{target}"]
+
+    rel_mod = target.replace(".", "/")
+    resolved = []
+    for name in imp.names:
+        sub_mod = f"{rel_mod}/{name.replace('.', '/')}"
+        hit = _match_module_path(sub_mod, known_files)
+        if hit:
+            resolved.append(hit)
+
+    if resolved and len(resolved) == len(imp.names):
+        return list(dict.fromkeys(resolved))
+
+    base_hit = _match_module_path(rel_mod, known_files)
+    if base_hit:
+        resolved.append(base_hit)
+
+    if resolved:
+        return list(dict.fromkeys(resolved))
+    return [f"ext:module:{target}"]
 
 
 def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
@@ -185,36 +234,39 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
         for imp in pf.imports:
             if imp.kind == "include":
                 edge_kind = "INCLUDES"
-                dst_id = _resolve_include_target(imp.target, known_files)
+                dst_ids = [_resolve_include_target(imp.target, known_files)]
                 ext_kind = "external_header"
             else:
                 edge_kind = "IMPORTS"
-                dst_id = _resolve_import_target(imp.target, known_files)
+                dst_ids = _resolve_import_targets(imp, known_files)
                 ext_kind = "external_module"
 
-            if dst_id not in graph:
-                graph.add_node(
+            for dst_id in dst_ids:
+                if dst_id == f_id:
+                    continue
+                if dst_id not in graph:
+                    graph.add_node(
+                        dst_id,
+                        kind=ext_kind,
+                        name=imp.target,
+                        language=pf.language,
+                        file_path=None,
+                        start_line=None,
+                        end_line=None,
+                        start_byte=None,
+                        end_byte=None,
+                        parent=None,
+                        parameters=[],
+                        return_type=None,
+                        bases=[],
+                    )
+                graph.add_edge(
+                    f_id,
                     dst_id,
-                    kind=ext_kind,
-                    name=imp.target,
-                    language=pf.language,
-                    file_path=None,
-                    start_line=None,
-                    end_line=None,
-                    start_byte=None,
-                    end_byte=None,
-                    parent=None,
-                    parameters=[],
-                    return_type=None,
-                    bases=[],
+                    kind=edge_kind,
+                    file_path=imp.file_path,
+                    line=imp.line,
                 )
-            graph.add_edge(
-                f_id,
-                dst_id,
-                kind=edge_kind,
-                file_path=imp.file_path,
-                line=imp.line,
-            )
 
         # CALLS edges (caller function/method -> callee function/method or ext:func)
         for call in pf.calls:

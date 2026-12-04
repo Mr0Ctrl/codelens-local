@@ -102,12 +102,30 @@ def _extract_imports(
                 if c.type == "relative_import"
             ]
             target = dots[0] if dots else "."
+
+        # Collect imported item names appearing after the `import` keyword
+        imported_names: list[str] = []
+        seen_import_kw = False
+        for child in node.children:
+            if child.type == "import":
+                seen_import_kw = True
+                continue
+            if not seen_import_kw:
+                continue
+            if child.type == "dotted_name":
+                imported_names.append(_node_text(child, source))
+            elif child.type == "aliased_import":
+                name_node = child.child_by_field_name("name")
+                if name_node is not None:
+                    imported_names.append(_node_text(name_node, source))
+
         imports.append(
             ImportRef(
                 target=target,
                 kind="from_import",
                 file_path=file_path,
                 line=line,
+                names=imported_names,
             )
         )
 
