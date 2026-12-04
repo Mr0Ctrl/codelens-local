@@ -16,21 +16,10 @@ from codelens.ast_models import (
     Symbol,
 )
 from codelens.parsers._cfg import CFGBuilder, END_NODE, START_NODE
+from codelens.parsers._utils import compact_label as _compact_label
+from codelens.parsers._utils import node_text as _node_text
 
 _PY_LANGUAGE = tree_sitter.Language(tree_sitter_python.language())
-
-
-def _node_text(node: tree_sitter.Node, source: bytes) -> str:
-    """Decode the exact source slice for a Tree-Sitter node."""
-    return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
-
-
-def _compact_label(text: str, max_len: int = 60) -> str:
-    """Collapse whitespace and bound label length for readable flow steps."""
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= max_len:
-        return collapsed
-    return collapsed[: max_len - 3] + "..."
 
 
 def _extract_parameters(func_node: tree_sitter.Node, source: bytes) -> list[str]:
@@ -294,7 +283,8 @@ def _walk_block(
     imports: list[ImportRef],
     calls: list[CallRef],
     flows: list[FunctionFlow],
-    parent_class: str | None = None,
+    parent_scope: str | None = None,
+    in_class: bool = False,
 ) -> None:
     """Recursively extract symbols, imports, calls, and control flow from a Python block."""
     for child in node.children:
@@ -313,9 +303,9 @@ def _walk_block(
             name = _node_text(name_node, source)
             return_node = target.child_by_field_name("return_type")
             return_type = _node_text(return_node, source) if return_node else None
-            kind = "method" if parent_class is not None else "function"
+            kind = "method" if in_class else "function"
             start_line = span_node.start_point.row + 1
-            qual_name = f"{parent_class}::{name}" if parent_class else name
+            qual_name = f"{parent_scope}::{name}" if parent_scope else name
 
             symbols.append(
                 Symbol(
@@ -328,7 +318,7 @@ def _walk_block(
                     end_byte=span_node.end_byte,
                     parameters=_extract_parameters(target, source),
                     return_type=return_type,
-                    parent=parent_class,
+                    parent=parent_scope,
                 )
             )
             body = target.child_by_field_name("body")
@@ -358,7 +348,8 @@ def _walk_block(
                     imports,
                     calls,
                     flows,
-                    parent_class=None,
+                    parent_scope=qual_name,
+                    in_class=False,
                 )
 
         elif target.type == "class_definition":
@@ -366,6 +357,7 @@ def _walk_block(
             if name_node is None:
                 continue
             class_name = _node_text(name_node, source)
+            qual_class = f"{parent_scope}::{class_name}" if parent_scope else class_name
             symbols.append(
                 Symbol(
                     name=class_name,
@@ -375,7 +367,7 @@ def _walk_block(
                     end_line=span_node.end_point.row + 1,
                     start_byte=span_node.start_byte,
                     end_byte=span_node.end_byte,
-                    parent=parent_class,
+                    parent=parent_scope,
                     bases=_extract_bases(target, source),
                 )
             )
@@ -389,7 +381,8 @@ def _walk_block(
                     imports,
                     calls,
                     flows,
-                    parent_class=class_name,
+                    parent_scope=qual_class,
+                    in_class=True,
                 )
 
         elif target.type in ("import_statement", "import_from_statement"):

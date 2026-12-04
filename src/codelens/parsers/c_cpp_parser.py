@@ -18,22 +18,11 @@ from codelens.ast_models import (
     Symbol,
 )
 from codelens.parsers._cfg import CFGBuilder, END_NODE, START_NODE
+from codelens.parsers._utils import compact_label as _compact_label
+from codelens.parsers._utils import node_text as _node_text
 
 _C_LANGUAGE = tree_sitter.Language(tree_sitter_c.language())
 _CPP_LANGUAGE = tree_sitter.Language(tree_sitter_cpp.language())
-
-
-def _node_text(node: tree_sitter.Node, source: bytes) -> str:
-    """Decode the exact source slice for a Tree-Sitter node."""
-    return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
-
-
-def _compact_label(text: str, max_len: int = 60) -> str:
-    """Collapse whitespace and bound label length for readable flow steps."""
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= max_len:
-        return collapsed
-    return collapsed[: max_len - 3] + "..."
 
 
 def _find_descendant(node: tree_sitter.Node, node_type: str) -> tree_sitter.Node | None:

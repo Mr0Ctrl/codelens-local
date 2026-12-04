@@ -91,3 +91,19 @@ def test_cli_symbols_text_and_json(
     assert len(data) == 1
     assert data[0]["file_path"] == "sample.py"
     assert len(data[0]["symbols"]) == 2
+
+
+def test_parse_python_nested_function_tracks_parent_scope() -> None:
+    """Nested helper functions record their enclosing function as `parent`."""
+    source = """\
+def outer(x: int) -> int:
+    def inner(y: int) -> int:
+        return y + 1
+    return inner(x)
+"""
+    parsed = parse_python_source(source, file_path="nested.py")
+    by_name = {s.name: s for s in parsed.symbols}
+    assert by_name["outer"].parent is None
+    assert by_name["outer"].kind == "function"
+    assert by_name["inner"].parent == "outer"
+    assert by_name["inner"].kind == "function"
