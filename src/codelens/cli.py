@@ -10,6 +10,7 @@ from typing import Sequence
 
 from codelens import __version__
 from codelens.ast_models import ParsedFile
+from codelens.graph_store import load_graph_db, query_k_hop, save_graph_db
 from codelens.parsers.c_cpp_parser import parse_c_cpp_file
 from codelens.parsers.python_parser import parse_python_file
 from codelens.scanner import scan_repository
@@ -64,7 +65,66 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output extracted symbols as JSON.",
     )
 
+    index_parser = subparsers.add_parser(
+        "index",
+        help="Build and persist the AST + dependency graph in .codelens/graph.db.",
+    )
+    index_parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    index_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output graph summary statistics as JSON.",
+    )
+
+    graph_parser = subparsers.add_parser(
+        "graph",
+        help="Query nodes and k-hop neighbors from .codelens/graph.db.",
+    )
+    graph_parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    graph_parser.add_argument(
+        "--query",
+        "-q",
+        default=None,
+        help="Symbol name, qualified name, file path, or node ID to inspect.",
+    )
+    graph_parser.add_argument(
+        "--hops",
+        type=int,
+        default=1,
+        help="Number of k-hop neighbor steps to expand (default: 1).",
+    )
+    graph_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output graph query results as JSON.",
+    )
+
     return parser
+
+
+def _parse_repository(repo_path: str) -> list[ParsedFile]:
+    """Scan and parse all supported source files in a repository."""
+    files = scan_repository(Path(repo_path))
+    parsed_files: list[ParsedFile] = []
+    for item in files:
+        rel = item.relative_path.as_posix()
+        if item.language == "python":
+            parsed_files.append(parse_python_file(item.path, display_path=rel))
+        elif item.language in ("c", "cpp"):
+            parsed_files.append(
+                parse_c_cpp_file(item.path, language=item.language, display_path=rel)
+            )
+    return parsed_files
 
 
 def _cmd_scan(repo_path: str, as_json: bool) -> int:
@@ -95,20 +155,10 @@ def _cmd_scan(repo_path: str, as_json: bool) -> int:
 def _cmd_symbols(repo_path: str, as_json: bool) -> int:
     """Execute the `codelens symbols` subcommand."""
     try:
-        files = scan_repository(Path(repo_path))
+        parsed_files = _parse_repository(repo_path)
     except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-
-    parsed_files: list[ParsedFile] = []
-    for item in files:
-        rel = item.relative_path.as_posix()
-        if item.language == "python":
-            parsed_files.append(parse_python_file(item.path, display_path=rel))
-        elif item.language in ("c", "cpp"):
-            parsed_files.append(
-                parse_c_cpp_file(item.path, language=item.language, display_path=rel)
-            )
 
     if as_json:
         print(json.dumps([pf.to_dict() for pf in parsed_files], indent=2))
@@ -122,7 +172,11 @@ def _cmd_symbols(repo_path: str, as_json: bool) -> int:
         for sym in pf.symbols:
             total_symbols += 1
             owner = f"{sym.parent}." if sym.parent else ""
-            params = f"({', '.join(sym.parameters)})" if sym.kind in ("function", "method") else ""
+            params = (
+                f"({', '.join(sym.parameters)})"
+                if sym.kind in ("function", "method")
+                else ""
+            )
             ret = f" -> {sym.return_type}" if sym.return_type else ""
             print(
                 f"  [{sym.kind}] {owner}{sym.name}{params}{ret} "
@@ -130,6 +184,87 @@ def _cmd_symbols(repo_path: str, as_json: bool) -> int:
             )
 
     print(f"\nTotal: {total_symbols} symbol(s) across {len(parsed_files)} file(s)")
+    return 0
+
+
+def _cmd_index(repo_path: str, as_json: bool) -> int:
+    """Execute the `codelens index` subcommand."""
+    root = Path(repo_path).resolve()
+    try:
+        parsed_files = _parse_repository(repo_path)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    db_path = root / ".codelens" / "graph.db"
+    stats = save_graph_db(db_path, parsed_files)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "db_path": str(stats.db_path),
+                    "file_count": stats.file_count,
+                    "node_count": stats.node_count,
+                    "edge_count": stats.edge_count,
+                    "edge_counts_by_kind": stats.edge_counts_by_kind,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"Indexed {stats.file_count} file(s) -> {stats.db_path}")
+    print(f"Nodes: {stats.node_count} | Edges: {stats.edge_count}")
+    for kind, count in stats.edge_counts_by_kind.items():
+        print(f"  {kind}: {count}")
+    return 0
+
+
+def _cmd_graph(repo_path: str, query: str | None, hops: int, as_json: bool) -> int:
+    """Execute the `codelens graph` subcommand."""
+    db_path = Path(repo_path).resolve() / ".codelens" / "graph.db"
+    try:
+        graph = load_graph_db(db_path)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if query is None:
+        summary = {
+            "db_path": str(db_path),
+            "node_count": graph.number_of_nodes(),
+            "edge_count": graph.number_of_edges(),
+        }
+        if as_json:
+            print(json.dumps(summary, indent=2))
+        else:
+            print(f"Graph: {db_path}")
+            print(f"Nodes: {summary['node_count']} | Edges: {summary['edge_count']}")
+        return 0
+
+    try:
+        result = query_k_hop(graph, query=query, hops=hops)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if not result["seeds"]:
+        print(f"No matching nodes found for {query!r}.")
+        return 0
+
+    print(f"Query: {query!r} (hops={hops}) -> {len(result['seeds'])} seed(s)")
+    print("Nodes:")
+    for node in result["nodes"]:
+        loc = f" ({node['file_path']}:{node['start_line']})" if node.get("file_path") else ""
+        print(f"  [{node['kind']}] {node['id']}{loc}")
+    print("Edges:")
+    for edge in result["edges"]:
+        print(f"  {edge['src']} --[{edge['kind']}]--> {edge['dst']}")
     return 0
 
 
@@ -142,6 +277,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_scan(args.repo_path, args.json)
     if args.command == "symbols":
         return _cmd_symbols(args.repo_path, args.json)
+    if args.command == "index":
+        return _cmd_index(args.repo_path, args.json)
+    if args.command == "graph":
+        return _cmd_graph(args.repo_path, args.query, args.hops, args.json)
 
     parser.print_help()
     return 0
