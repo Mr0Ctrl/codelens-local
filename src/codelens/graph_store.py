@@ -79,6 +79,7 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
     # and callable symbols (function/method) for CALLS resolution.
     type_nodes_by_name: dict[str, list[str]] = {}
     callable_by_exact: dict[tuple[str, str, int], str] = {}
+    callable_by_loc: dict[tuple[str, int], str] = {}
     callable_by_name: dict[str, list[str]] = {}
     scope_nodes: dict[tuple[str, str], str] = {}
 
@@ -124,6 +125,7 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
                 type_nodes_by_name.setdefault(qual, []).append(s_id)
             if sym.kind in ("function", "method"):
                 callable_by_exact[(pf.file_path, qual, sym.start_line)] = s_id
+                callable_by_loc[(pf.file_path, sym.start_line)] = s_id
                 callable_by_name.setdefault(sym.name, []).append(s_id)
                 callable_by_name.setdefault(qual, []).append(s_id)
 
@@ -222,22 +224,26 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
             if caller_id is None:
                 continue
 
-            callee_simple = (
-                call.callee_name.rsplit(".", 1)[-1]
-                .rsplit("->", 1)[-1]
-                .rsplit("::", 1)[-1]
-            )
-            candidates = callable_by_name.get(call.callee_name) or callable_by_name.get(
-                callee_simple
-            )
-            if candidates:
-                # Prefer a callee defined in the same file when ambiguous.
-                same_file = [
-                    cid for cid in candidates if graph.nodes[cid].get("file_path") == pf.file_path
-                ]
-                dst_id = same_file[0] if same_file else candidates[0]
-            else:
-                dst_id = f"ext:func:{call.callee_name}"
+            dst_id: str | None = None
+            if call.callee_file is not None and call.callee_line is not None:
+                dst_id = callable_by_loc.get((call.callee_file, call.callee_line))
+
+            if dst_id is None:
+                callee_simple = (
+                    call.callee_name.rsplit(".", 1)[-1]
+                    .rsplit("->", 1)[-1]
+                    .rsplit("::", 1)[-1]
+                )
+                candidates = callable_by_name.get(call.callee_name) or callable_by_name.get(
+                    callee_simple
+                )
+                if candidates:
+                    same_file = [
+                        cid for cid in candidates if graph.nodes[cid].get("file_path") == pf.file_path
+                    ]
+                    dst_id = same_file[0] if same_file else candidates[0]
+                else:
+                    dst_id = f"ext:func:{call.callee_name}"
                 if dst_id not in graph:
                     graph.add_node(
                         dst_id,

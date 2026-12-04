@@ -50,6 +50,8 @@ class CallRef:
     callee_name: str
     file_path: str
     line: int
+    callee_file: str | None = None
+    callee_line: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize call reference to a JSON-compatible dictionary."""

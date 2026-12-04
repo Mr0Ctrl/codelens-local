@@ -17,6 +17,7 @@ from codelens.graph_store import (
     save_graph_db,
 )
 from codelens.parsers.c_cpp_parser import parse_c_cpp_file
+from codelens.parsers.libclang_enricher import enrich_parsed_files
 from codelens.parsers.python_parser import parse_python_file
 from codelens.scanner import scan_repository
 
@@ -141,7 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _parse_repository(repo_path: str) -> list[ParsedFile]:
     """Scan and parse all supported source files in a repository."""
-    files = scan_repository(Path(repo_path))
+    root = Path(repo_path).resolve()
+    files = scan_repository(root)
     parsed_files: list[ParsedFile] = []
     for item in files:
         rel = item.relative_path.as_posix()
@@ -151,7 +153,8 @@ def _parse_repository(repo_path: str) -> list[ParsedFile]:
             parsed_files.append(
                 parse_c_cpp_file(item.path, language=item.language, display_path=rel)
             )
-    return parsed_files
+    enriched, _ = enrich_parsed_files(root, parsed_files)
+    return enriched
 
 
 def _cmd_scan(repo_path: str, as_json: bool) -> int:
