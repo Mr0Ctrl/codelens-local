@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from codelens.graph_store import build_graph
 from codelens.parsers.c_cpp_parser import parse_c_cpp_file
-from codelens.parsers.libclang_enricher import enrich_parsed_files
+from codelens.parsers.libclang_enricher import (
+    _ensure_libclang_loaded,
+    enrich_parsed_files,
+)
 
 
 def test_libclang_enrichment_without_compile_commands_falls_back(tmp_path: Path) -> None:
@@ -23,6 +28,8 @@ def test_libclang_enrichment_without_compile_commands_falls_back(tmp_path: Path)
 
 def test_libclang_resolves_overloads_macros_and_include_paths(tmp_path: Path) -> None:
     """Real libclang resolves -I includes, C++ overloads, and macro-generated functions."""
+    if _ensure_libclang_loaded() is None:
+        pytest.skip("libclang is not installed in this environment")
     inc_dir = tmp_path / "include" / "sub"
     inc_dir.mkdir(parents=True)
     header = inc_dir / "math_ops.hpp"
