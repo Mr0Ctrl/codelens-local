@@ -11,7 +11,7 @@ from typing import Any
 
 import networkx as nx
 
-from codelens.ast_models import ControlFlowStep, FunctionFlow, ParsedFile, Symbol
+from codelens.ast_models import ControlFlowStep, FlowEdge, FunctionFlow, ParsedFile, Symbol
 
 
 @dataclass(frozen=True)
@@ -324,6 +324,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             file_path TEXT NOT NULL,
             start_line INTEGER NOT NULL,
             steps_json TEXT NOT NULL,
+            edges_json TEXT NOT NULL,
             FOREIGN KEY (symbol_id) REFERENCES nodes(id)
         );
         CREATE INDEX idx_flows_name ON flows(symbol_name);
@@ -392,14 +393,15 @@ def save_graph_db(db_path: Path, parsed_files: list[ParsedFile]) -> GraphStats:
                 flow.file_path,
                 flow.start_line,
                 json.dumps([step.to_dict() for step in flow.steps]),
+                json.dumps([edge.to_dict() for edge in flow.edges]),
             )
             for pf in parsed_files
             for flow in pf.flows
         ]
         conn.executemany(
             """
-            INSERT INTO flows (symbol_id, symbol_name, file_path, start_line, steps_json)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO flows (symbol_id, symbol_name, file_path, start_line, steps_json, edges_json)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             flow_rows,
         )
@@ -464,18 +466,19 @@ def load_flows_db(
         conn.row_factory = sqlite3.Row
         if symbol_name is None:
             rows = conn.execute(
-                "SELECT symbol_name, file_path, start_line, steps_json "
+                "SELECT symbol_name, file_path, start_line, steps_json, edges_json "
                 "FROM flows ORDER BY file_path, start_line"
             )
         else:
             rows = conn.execute(
-                "SELECT symbol_name, file_path, start_line, steps_json "
+                "SELECT symbol_name, file_path, start_line, steps_json, edges_json "
                 "FROM flows WHERE symbol_name = ? OR symbol_name LIKE ? "
                 "ORDER BY file_path, start_line",
                 (symbol_name, f"%::{symbol_name}"),
             )
         for row in rows:
             raw_steps = json.loads(row["steps_json"])
+            raw_edges = json.loads(row["edges_json"])
             steps = [
                 ControlFlowStep(
                     kind=item["kind"],
@@ -484,12 +487,21 @@ def load_flows_db(
                 )
                 for item in raw_steps
             ]
+            edges = [
+                FlowEdge(
+                    src=item["src"],
+                    dst=item["dst"],
+                    label=item.get("label", ""),
+                )
+                for item in raw_edges
+            ]
             flows.append(
                 FunctionFlow(
                     symbol_name=row["symbol_name"],
                     file_path=row["file_path"],
                     start_line=row["start_line"],
                     steps=steps,
+                    edges=edges,
                 )
             )
     return flows

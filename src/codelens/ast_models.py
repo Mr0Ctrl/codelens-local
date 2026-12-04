@@ -72,13 +72,27 @@ class ControlFlowStep:
 
 
 @dataclass(frozen=True)
+class FlowEdge:
+    """Directed control-flow edge between step indices (-1=start, -2=end)."""
+
+    src: int
+    dst: int
+    label: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize flow edge to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class FunctionFlow:
-    """Represents the ordered control-flow sequence for a function or method."""
+    """Represents the ordered control-flow sequence and CFG edges for a function."""
 
     symbol_name: str
     file_path: str
     start_line: int
     steps: list[ControlFlowStep] = field(default_factory=list)
+    edges: list[FlowEdge] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize function control flow to a JSON-compatible dictionary."""
@@ -87,6 +101,7 @@ class FunctionFlow:
             "file_path": self.file_path,
             "start_line": self.start_line,
             "steps": [step.to_dict() for step in self.steps],
+            "edges": [edge.to_dict() for edge in self.edges],
         }
 
 

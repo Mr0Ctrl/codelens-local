@@ -11,11 +11,13 @@ import tree_sitter_cpp
 from codelens.ast_models import (
     CallRef,
     ControlFlowStep,
+    FlowEdge,
     FunctionFlow,
     ImportRef,
     ParsedFile,
     Symbol,
 )
+from codelens.parsers._cfg import CFGBuilder, END_NODE, START_NODE
 
 _C_LANGUAGE = tree_sitter.Language(tree_sitter_c.language())
 _CPP_LANGUAGE = tree_sitter.Language(tree_sitter_cpp.language())
@@ -149,6 +151,41 @@ def _qualify_parent(current_parent: str | None, name: str) -> str:
     return f"{current_parent}::{name}" if current_parent else name
 
 
+def _collect_calls(
+    node: tree_sitter.Node,
+    source: bytes,
+    file_path: str,
+    caller_name: str,
+    caller_line: int,
+    calls: list[CallRef],
+    cfg: CFGBuilder,
+    exits: list[tuple[int, str]],
+) -> list[tuple[int, str]]:
+    """Collect call_expression nodes within a non-control-flow statement."""
+    if node.type in ("function_definition", "class_specifier", "struct_specifier"):
+        return exits
+    if node.type == "call_expression":
+        fn_node = node.child_by_field_name("function")
+        if fn_node is not None:
+            callee = _compact_label(_node_text(fn_node, source), max_len=80)
+            line = node.start_point.row + 1
+            calls.append(
+                CallRef(
+                    caller_name=caller_name,
+                    caller_line=caller_line,
+                    callee_name=callee,
+                    file_path=file_path,
+                    line=line,
+                )
+            )
+            step_idx = cfg.add_step("call", f"call {callee}()", line)
+            cfg.connect(exits, step_idx)
+            exits = [(step_idx, "")]
+    for child in node.children:
+        exits = _collect_calls(child, source, file_path, caller_name, caller_line, calls, cfg, exits)
+    return exits
+
+
 def _extract_body_calls_and_flow(
     body_node: tree_sitter.Node,
     source: bytes,
@@ -156,68 +193,95 @@ def _extract_body_calls_and_flow(
     caller_name: str,
     caller_line: int,
     calls: list[CallRef],
-    steps: list[ControlFlowStep],
-) -> None:
-    """Walk a C/C++ compound_statement to extract calls and control-flow steps."""
+) -> tuple[list[ControlFlowStep], list[FlowEdge]]:
+    """Walk a C/C++ compound_statement to extract calls and a structured CFG."""
+    cfg = CFGBuilder()
 
-    def visit(node: tree_sitter.Node) -> None:
+    def walk_node(node: tree_sitter.Node, exits: list[tuple[int, str]]) -> list[tuple[int, str]]:
         if node.type in ("function_definition", "class_specifier", "struct_specifier"):
-            return
+            return exits
 
         line = node.start_point.row + 1
+        if node.type == "compound_statement":
+            cur = exits
+            for child in node.children:
+                cur = walk_node(child, cur)
+            return cur
+
         if node.type == "if_statement":
             cond = node.child_by_field_name("condition")
             label = f"if {_compact_label(_node_text(cond, source))}" if cond else "if"
-            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
-        elif node.type == "else_clause":
-            steps.append(ControlFlowStep(kind="branch", label="else", line=line))
-        elif node.type == "switch_statement":
+            branch_idx = cfg.add_step("branch", label, line)
+            cfg.connect(exits, branch_idx)
+            if cond is not None:
+                _collect_calls(cond, source, file_path, caller_name, caller_line, calls, CFGBuilder(), [])
+
+            consequence = node.child_by_field_name("consequence")
+            then_exits = (
+                walk_node(consequence, [(branch_idx, "True")])
+                if consequence is not None
+                else [(branch_idx, "True")]
+            )
+
+            alternative = node.child_by_field_name("alternative")
+            if alternative is None:
+                return then_exits + [(branch_idx, "False")]
+            # In tree-sitter-c/cpp, `else` wraps `else_clause` whose child is a statement or another if_statement.
+            alt_stmt = (
+                alternative.children[1]
+                if alternative.type == "else_clause" and len(alternative.children) > 1
+                else alternative
+            )
+            else_exits = walk_node(alt_stmt, [(branch_idx, "False")])
+            return then_exits + else_exits
+
+        if node.type == "switch_statement":
             cond = node.child_by_field_name("condition")
             label = f"switch {_compact_label(_node_text(cond, source))}" if cond else "switch"
-            steps.append(ControlFlowStep(kind="branch", label=label, line=line))
-        elif node.type in ("for_statement", "for_range_loop"):
-            steps.append(ControlFlowStep(kind="loop", label="for", line=line))
-        elif node.type in ("while_statement", "do_statement"):
-            cond = node.child_by_field_name("condition")
-            prefix = "do-while" if node.type == "do_statement" else "while"
-            label = f"{prefix} {_compact_label(_node_text(cond, source))}" if cond else prefix
-            steps.append(ControlFlowStep(kind="loop", label=label, line=line))
-        elif node.type == "try_statement":
-            steps.append(ControlFlowStep(kind="try", label="try", line=line))
-        elif node.type == "return_statement":
-            steps.append(
-                ControlFlowStep(
-                    kind="return",
-                    label=_compact_label(_node_text(node, source).rstrip(";")),
-                    line=line,
-                )
+            sw_idx = cfg.add_step("branch", label, line)
+            cfg.connect(exits, sw_idx)
+            body = node.child_by_field_name("body")
+            if body is not None:
+                return walk_node(body, [(sw_idx, "")])
+            return [(sw_idx, "")]
+
+        if node.type in ("for_statement", "for_range_loop", "while_statement", "do_statement"):
+            if node.type in ("for_statement", "for_range_loop"):
+                label = "for"
+            else:
+                cond = node.child_by_field_name("condition")
+                prefix = "do-while" if node.type == "do_statement" else "while"
+                label = f"{prefix} {_compact_label(_node_text(cond, source))}" if cond else prefix
+            loop_idx = cfg.add_step("loop", label, line)
+            cfg.connect(exits, loop_idx)
+            body = node.child_by_field_name("body")
+            if body is not None:
+                body_exits = walk_node(body, [(loop_idx, "loop")])
+                cfg.connect(body_exits, loop_idx)
+            return [(loop_idx, "exit")]
+
+        if node.type == "try_statement":
+            try_idx = cfg.add_step("try", "try", line)
+            cfg.connect(exits, try_idx)
+            body = node.child_by_field_name("body")
+            if body is not None:
+                return walk_node(body, [(try_idx, "")])
+            return [(try_idx, "")]
+
+        if node.type == "return_statement":
+            cur = _collect_calls(node, source, file_path, caller_name, caller_line, calls, cfg, exits)
+            ret_idx = cfg.add_step(
+                "return", _compact_label(_node_text(node, source).rstrip(";")), line
             )
-        elif node.type == "call_expression":
-            fn_node = node.child_by_field_name("function")
-            if fn_node is not None:
-                callee = _compact_label(_node_text(fn_node, source), max_len=80)
-                calls.append(
-                    CallRef(
-                        caller_name=caller_name,
-                        caller_line=caller_line,
-                        callee_name=callee,
-                        file_path=file_path,
-                        line=line,
-                    )
-                )
-                steps.append(
-                    ControlFlowStep(
-                        kind="call",
-                        label=f"call {callee}()",
-                        line=line,
-                    )
-                )
+            cfg.connect(cur, ret_idx)
+            cfg.edges.append(FlowEdge(src=ret_idx, dst=END_NODE, label=""))
+            return []
 
-        for child in node.children:
-            visit(child)
+        return _collect_calls(node, source, file_path, caller_name, caller_line, calls, cfg, exits)
 
-    for child in body_node.children:
-        visit(child)
+    final_exits = walk_node(body_node, [(START_NODE, "")])
+    cfg.finish(final_exits)
+    return cfg.steps, cfg.edges
 
 
 def _walk_nodes(
@@ -346,15 +410,13 @@ def _walk_nodes(
                 body = child.child_by_field_name("body")
                 if body is not None:
                     qual_name = f"{resolved_parent}::{name}" if resolved_parent else name
-                    steps: list[ControlFlowStep] = []
-                    _extract_body_calls_and_flow(
+                    steps, edges = _extract_body_calls_and_flow(
                         body,
                         source,
                         file_path,
                         caller_name=qual_name,
                         caller_line=start_line,
                         calls=calls,
-                        steps=steps,
                     )
                     flows.append(
                         FunctionFlow(
@@ -362,6 +424,7 @@ def _walk_nodes(
                             file_path=file_path,
                             start_line=start_line,
                             steps=steps,
+                            edges=edges,
                         )
                     )
 

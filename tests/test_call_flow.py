@@ -36,11 +36,10 @@ def process(items: list[int]) -> int:
     assert [(s.kind, s.line) for s in process_flow.steps] == [
         ("loop", 6),
         ("branch", 7),
-        ("call", 7),
         ("return", 9),
     ]
     assert process_flow.steps[0].label == "for item in items"
-    assert process_flow.steps[2].label == "call validate()"
+    assert process_flow.steps[1].label == "if validate(item)"
 
 
 def test_cpp_calls_and_control_flow_extraction() -> None:
@@ -99,8 +98,8 @@ def test_graph_store_persists_calls_edges_and_flows(tmp_path: Path) -> None:
 
     flows = load_flows_db(db_path, symbol_name="root")
     assert len(flows) == 1
-    assert flows[0].steps[0].kind == "return"
-    assert flows[0].steps[1].label == "call leaf()"
+    assert flows[0].steps[0].label == "call leaf()"
+    assert flows[0].steps[1].kind == "return"
 
 
 def test_cli_index_and_flow_commands(
@@ -128,7 +127,7 @@ def test_cli_index_and_flow_commands(
     assert flow_out[0]["symbol_name"] == "compute"
     assert [s["kind"] for s in flow_out[0]["steps"]] == [
         "branch",
-        "return",
         "call",
+        "return",
         "return",
     ]

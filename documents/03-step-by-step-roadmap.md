@@ -23,7 +23,7 @@ Each task below must be **small, runnable, understood, and verified by the user*
   - Extract `CALLS` edges and ordered per-function control-flow steps (`codelens flow`).
 - [x] **Task 2.3 — Optional `libclang` Enrichment (`compile_commands.json`)**
   - Resolve `-I` include paths, C++ function overloads, and macro-expanded functions when `compile_commands.json` and `libclang` are present.
-- [ ] **Task 2.4 — Deterministic Mermaid & JSON/MD Exporter**
+- [x] **Task 2.4 — Deterministic Mermaid & JSON/MD Exporter**
   - Implement `codelens diagram` for UML `classDiagram`, `#include`/`import` `flowchart LR`, and control-flow `flowchart TD`, plus JSON/Markdown export.
 
 ---

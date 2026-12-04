@@ -10,6 +10,12 @@ from typing import Sequence
 
 from codelens import __version__
 from codelens.ast_models import ParsedFile
+from codelens.diagrammer import (
+    format_diagram_output,
+    generate_class_diagram,
+    generate_control_flow_diagram,
+    generate_dependency_flowchart,
+)
 from codelens.graph_store import (
     load_flows_db,
     load_graph_db,
@@ -135,6 +141,49 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Output control-flow sequences as JSON.",
+    )
+
+    diagram_parser = subparsers.add_parser(
+        "diagram",
+        help="Generate deterministic Mermaid/MD/JSON diagrams from .codelens/graph.db.",
+    )
+    diagram_parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    diagram_parser.add_argument(
+        "--type",
+        "-t",
+        dest="diagram_type",
+        choices=["class", "deps", "flow"],
+        default="class",
+        help="Diagram type: class (UML), deps (#include/import), or flow (control flow).",
+    )
+    diagram_parser.add_argument(
+        "--symbol",
+        "-s",
+        default=None,
+        help="Target function or method name (required for --type flow).",
+    )
+    diagram_parser.add_argument(
+        "--format",
+        "-f",
+        dest="output_format",
+        choices=["mermaid", "md", "json"],
+        default="mermaid",
+        help="Output format (default: mermaid).",
+    )
+    diagram_parser.add_argument(
+        "--internal-only",
+        action="store_true",
+        help="For --type deps, omit external stdlib/third-party nodes.",
+    )
+    diagram_parser.add_argument(
+        "--out",
+        default=None,
+        help="Optional file path to write the generated output to.",
     )
 
     return parser
@@ -326,6 +375,64 @@ def _cmd_flow(repo_path: str, symbol: str | None, as_json: bool) -> int:
     return 0
 
 
+def _cmd_diagram(
+    repo_path: str,
+    diagram_type: str,
+    symbol: str | None,
+    output_format: str,
+    internal_only: bool,
+    out_path: str | None,
+) -> int:
+    """Execute the `codelens diagram` subcommand."""
+    db_path = Path(repo_path).resolve() / ".codelens" / "graph.db"
+    metadata: dict[str, object] = {"diagram_type": diagram_type}
+
+    try:
+        if diagram_type == "flow":
+            if not symbol:
+                print("Error: --symbol is required when --type flow is selected.", file=sys.stderr)
+                return 1
+            flows = load_flows_db(db_path, symbol_name=symbol)
+            if not flows:
+                print(f"Error: No control-flow entry found for symbol {symbol!r}.", file=sys.stderr)
+                return 1
+            mermaid_text = generate_control_flow_diagram(flows[0])
+            title = f"Control Flow: {flows[0].symbol_name}"
+            metadata["symbol"] = flows[0].symbol_name
+            metadata["file_path"] = flows[0].file_path
+            metadata["start_line"] = flows[0].start_line
+        elif diagram_type == "class":
+            graph = load_graph_db(db_path)
+            mermaid_text = generate_class_diagram(graph)
+            title = "UML Class Diagram"
+        else:
+            graph = load_graph_db(db_path)
+            mermaid_text = generate_dependency_flowchart(graph, internal_only=internal_only)
+            title = "Dependency Graph"
+            metadata["internal_only"] = internal_only
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    rendered = format_diagram_output(
+        diagram_type=diagram_type,
+        mermaid_text=mermaid_text,
+        output_format=output_format,
+        title=title,
+        metadata=metadata,
+    )
+
+    if out_path:
+        target = Path(out_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered + ("\n" if not rendered.endswith("\n") else ""), encoding="utf-8")
+        print(f"Wrote {diagram_type} diagram ({output_format}) -> {target}")
+        return 0
+
+    print(rendered)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CodeLens-Local CLI and return an exit code."""
     parser = build_parser()
@@ -341,6 +448,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_graph(args.repo_path, args.query, args.hops, args.json)
     if args.command == "flow":
         return _cmd_flow(args.repo_path, args.symbol, args.json)
+    if args.command == "diagram":
+        return _cmd_diagram(
+            args.repo_path,
+            args.diagram_type,
+            args.symbol,
+            args.output_format,
+            args.internal_only,
+            args.out,
+        )
 
     parser.print_help()
     return 0
