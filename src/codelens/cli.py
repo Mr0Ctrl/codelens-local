@@ -15,6 +15,7 @@ from codelens.diagrammer import (
     generate_class_diagram,
     generate_control_flow_diagram,
     generate_dependency_flowchart,
+    generate_structure_diagram,
 )
 from codelens.graph_store import (
     load_flows_db,
@@ -157,15 +158,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--type",
         "-t",
         dest="diagram_type",
-        choices=["class", "deps", "flow"],
+        choices=["class", "deps", "flow", "structure"],
         default="class",
-        help="Diagram type: class (UML), deps (#include/import), or flow (control flow).",
+        help="Diagram type: class, deps, flow, or structure (folder/file/symbols).",
     )
     diagram_parser.add_argument(
         "--symbol",
         "-s",
         default=None,
         help="Target function or method name (required for --type flow).",
+    )
+    diagram_parser.add_argument(
+        "--path",
+        default=None,
+        help="For --type structure, restrict to files under this folder prefix.",
+    )
+    diagram_parser.add_argument(
+        "--with-deps",
+        action="store_true",
+        help="For --type structure, overlay internal import/include arrows.",
     )
     diagram_parser.add_argument(
         "--format",
@@ -381,6 +392,8 @@ def _cmd_diagram(
     symbol: str | None,
     output_format: str,
     internal_only: bool,
+    path_prefix: str | None,
+    with_deps: bool,
     out_path: str | None,
 ) -> int:
     """Execute the `codelens diagram` subcommand."""
@@ -405,6 +418,17 @@ def _cmd_diagram(
             graph = load_graph_db(db_path)
             mermaid_text = generate_class_diagram(graph)
             title = "UML Class Diagram"
+        elif diagram_type == "structure":
+            graph = load_graph_db(db_path)
+            mermaid_text = generate_structure_diagram(
+                graph,
+                path_prefix=path_prefix,
+                with_deps=with_deps,
+            )
+            title = "Repository Structure Diagram"
+            if path_prefix:
+                metadata["path"] = path_prefix
+            metadata["with_deps"] = with_deps
         else:
             graph = load_graph_db(db_path)
             mermaid_text = generate_dependency_flowchart(graph, internal_only=internal_only)
@@ -455,6 +479,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.symbol,
             args.output_format,
             args.internal_only,
+            args.path,
+            args.with_deps,
             args.out,
         )
 

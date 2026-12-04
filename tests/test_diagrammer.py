@@ -12,6 +12,7 @@ from codelens.diagrammer import (
     generate_class_diagram,
     generate_control_flow_diagram,
     generate_dependency_flowchart,
+    generate_structure_diagram,
 )
 from codelens.graph_store import build_graph
 from codelens.parsers.c_cpp_parser import parse_c_cpp_source
@@ -125,3 +126,52 @@ def test_cli_diagram_formats_and_file_export(
     # 3. Missing --symbol for flow returns 1
     assert main(["diagram", str(tmp_path), "--type", "flow"]) == 1
     assert "Error:" in capsys.readouterr().err
+
+
+def test_generate_structure_diagram_with_and_without_deps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Generates folder/file/symbol structure diagram cleanly, with optional --with-deps."""
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "pkg" / "core.py").write_text(
+        "def helper() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / "src" / "app.py").write_text(
+        "from pkg.core import helper\n\ndef run() -> int:\n    return helper()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "test_app.py").write_text(
+        "def test_ok() -> None:\n    pass\n", encoding="utf-8"
+    )
+
+    assert main(["index", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    # Filtered to src without dependency arrows
+    assert main(["diagram", str(tmp_path), "--type", "structure", "--path", "src"]) == 0
+    out_clean = capsys.readouterr().out
+    assert "subgraph " in out_clean
+    assert "src/pkg" in out_clean
+    assert "core.py" in out_clean
+    assert "helper()" in out_clean
+    assert "test_app.py" not in out_clean
+    assert "-->|import|" not in out_clean
+
+    # With --with-deps overlays internal import arrow
+    assert (
+        main(
+            [
+                "diagram",
+                str(tmp_path),
+                "--type",
+                "structure",
+                "--path",
+                "src",
+                "--with-deps",
+            ]
+        )
+        == 0
+    )
+    out_deps = capsys.readouterr().out
+    assert "-->|import|" in out_deps

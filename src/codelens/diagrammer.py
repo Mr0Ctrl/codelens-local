@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import re
 from pathlib import Path
@@ -131,6 +132,93 @@ def generate_dependency_flowchart(
         dst_id = _sanitize_id(dst)
         edge_label = "include" if kind == "INCLUDES" else "import"
         lines.append(f"    {src_id} -->|{edge_label}| {dst_id}")
+
+    return "\n".join(lines)
+
+
+def generate_structure_diagram(
+    graph: nx.MultiDiGraph,
+    path_prefix: str | None = None,
+    with_deps: bool = False,
+) -> str:
+    """Generate a folder/file/symbol structure Mermaid `flowchart LR`.
+
+    Groups files into subgraphs by directory and lists top-level symbols
+    inside each file node. Dependency arrows are omitted by default to keep
+    the diagram readable; pass `with_deps=True` to overlay internal links.
+    """
+    lines: list[str] = ["flowchart LR"]
+    norm_prefix = path_prefix.strip("/") if path_prefix else None
+
+    file_nodes: list[tuple[str, dict[str, Any]]] = []
+    for nid, attrs in graph.nodes(data=True):
+        if attrs.get("kind") != "file":
+            continue
+        fpath = attrs.get("file_path") or attrs.get("name") or ""
+        if norm_prefix and not (fpath == norm_prefix or fpath.startswith(f"{norm_prefix}/")):
+            continue
+        file_nodes.append((nid, attrs))
+
+    file_nodes.sort(key=lambda item: item[1].get("file_path") or "")
+    if not file_nodes:
+        lines.append('    empty["No matching files found"]')
+        return "\n".join(lines)
+
+    by_folder: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    included_file_ids: set[str] = set()
+    for nid, attrs in file_nodes:
+        fpath = attrs.get("file_path") or ""
+        folder = str(Path(fpath).parent)
+        if folder == ".":
+            folder = "(root)"
+        by_folder[folder].append((nid, attrs))
+        included_file_ids.add(nid)
+
+    for folder in sorted(by_folder.keys()):
+        sg_id = _sanitize_id(f"dir_{folder}")
+        lines.append(f'    subgraph {sg_id}["{_escape_label(folder)}"]')
+        for nid, attrs in by_folder[folder]:
+            fpath = attrs.get("file_path") or ""
+            fname = Path(fpath).name
+            m_id = _sanitize_id(nid)
+
+            # Gather top-level symbols directly contained by this file
+            top_syms: list[tuple[int, str]] = []
+            for _, child_id, edge_attrs in graph.out_edges(nid, data=True):
+                if edge_attrs.get("kind") != "CONTAINS":
+                    continue
+                c_attrs = graph.nodes[child_id]
+                kind = c_attrs.get("kind")
+                name = c_attrs.get("name") or ""
+                sline = c_attrs.get("start_line") or 0
+                if kind in ("class", "struct", "namespace"):
+                    top_syms.append((sline, f"{kind} {name}"))
+                elif kind == "function":
+                    top_syms.append((sline, f"{name}()"))
+
+            top_syms.sort(key=lambda x: x[0])
+            if top_syms:
+                summary = "<br/>".join(_escape_label(label) for _, label in top_syms)
+                node_label = f"<b>{_escape_label(fname)}</b><br/>{summary}"
+            else:
+                node_label = f"<b>{_escape_label(fname)}</b>"
+
+            lines.append(f'        {m_id}["{node_label}"]')
+        lines.append("    end")
+
+    if with_deps:
+        dep_edges: set[tuple[str, str, str]] = set()
+        for src, dst, attrs in graph.edges(data=True):
+            kind = attrs.get("kind")
+            if kind not in ("INCLUDES", "IMPORTS"):
+                continue
+            if src in included_file_ids and dst in included_file_ids:
+                dep_edges.add((src, dst, kind))
+        for src, dst, kind in sorted(dep_edges):
+            edge_label = "include" if kind == "INCLUDES" else "import"
+            lines.append(
+                f"    {_sanitize_id(src)} -->|{edge_label}| {_sanitize_id(dst)}"
+            )
 
     return "\n".join(lines)
 
