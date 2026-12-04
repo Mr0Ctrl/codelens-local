@@ -24,17 +24,27 @@ Each task below must be **small, runnable, understood, and verified by the user*
 - [x] **Task 2.3 — Optional `libclang` Enrichment (`compile_commands.json`)**
   - Resolve `-I` include paths, C++ function overloads, and macro-expanded functions when `compile_commands.json` and `libclang` are present.
 - [x] **Task 2.4 — Deterministic Mermaid & JSON/MD Exporter**
-  - Implement `codelens diagram` for UML `classDiagram`, `#include`/`import` `flowchart LR`, and control-flow `flowchart TD`, plus JSON/Markdown export.
+  - Implement `codelens diagram` for UML `classDiagram`, `#include`/`import` `flowchart LR`, control-flow `flowchart TD` (with `--depth` call-expansion & nesting cap), and folder/file `--type structure`, plus JSON/Markdown export.
+- [ ] **Task 2.5 — Architecture Hardening, Refactor & Demo Polish**
+  - Split `cli.py` into `src/codelens/commands/` subcommand modules.
+  - Extract shared Tree-Sitter helpers (`_node_text`, `_compact_label`) into a common parser utility.
+  - Split `graph_store.py` responsibilities (graph builder, SQLite persistence, k-hop query).
+  - Fix nested Python function `parent` scoping so inner helpers don't appear as top-level functions in `--type structure`.
+  - Support nested subdirectory `.gitignore` files in `scanner.py`.
+  - Bundle `examples/sample_cpp_py/` (with `compile_commands.json`) for a 10-second out-of-the-box demo.
 
 ---
 
 ## Sprint 3: Local Embeddings & Local SLM (Hybrid RAG)
-- [ ] **Task 3.1 — Local Vector Store (`LanceDB` + `fastembed`)**
+- [ ] **Task 3.1 — Incremental Indexing & Local Vector Store (`LanceDB` + `fastembed`)**
+  - Track `file_hash` / `mtime` in SQLite `files` table so `codelens index` only re-parses and re-embeds modified files.
   - Embed AST-isolated symbol blocks locally into `.codelens/vectors/` with zero outbound network calls.
 - [ ] **Task 3.2 — Hybrid Retriever (Vector + Graph Expansion)**
   - Combine vector top-k hits with 1-hop/2-hop NetworkX caller/callee and include context, preserving `file:line` citations.
 - [ ] **Task 3.3 — Local SLM Integration (`llama.cpp` + `Qwen2.5-Coder-7B-Instruct-Q4_K_M`)**
   - Connect real local GGUF inference for `codelens ask "<question>"` within `<6 GB` VRAM/RAM and `file:line` citations.
+- [ ] **Task 3.4 — Evaluation & Benchmark Suite**
+  - Add reproducible benchmark script measuring `#include` resolution accuracy (`>95%` target), indexing speed on a real C++ repo, and RAM/VRAM footprint (`<6 GB`).
 
 ---
 
@@ -54,4 +64,4 @@ Each task below must be **small, runnable, understood, and verified by the user*
 - [ ] **Task 5.2 — Offline HTMX + Bundled `Mermaid.js` UI**
   - Bundle `HTMX` and `Mermaid.js` locally (zero CDN calls) for interactive symbol search, diagrams, and Q&A.
 - [ ] **Task 5.3 — Standalone Binary Packaging (`PyInstaller` / `pipx`)**
-  - Bundle `codelens` into a single native executable for air-gapped workstations without Python.
+  - Bundle `codelens` into a single native executable for air-gapped workstations without Python, and publish measured benchmarks + rendered diagrams in `README.md`.
