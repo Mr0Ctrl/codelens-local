@@ -31,6 +31,6 @@ This document captures the architectural review, known technical debt, static-an
 - [x] Remove personal identifiers (student ID / personal email from proposal PDF) from working tree *(note: rewrite git history with `git filter-repo` before pushing to a public remote if root commit `2870013` still contains the PDF)*.
 - [x] Add `LICENSE` (MIT) and GitHub Actions CI (`.github/workflows/ci.yml`).
 - [x] Upgrade `README.md` with architecture diagram, 30-second Quickstart, CLI examples, and feature status.
-- [ ] Bundle `examples/sample_cpp_py/` (including `compile_commands.json`) for instant demos.
+- [x] Bundle `examples/sample_cpp_py/` (including `compile_commands.json`) for instant demos.
 - [ ] Complete Sprints 3 & 4 (Hybrid RAG + Local SLM + Non-Destructive Docstrings + MCP Server).
 - [ ] Publish measured benchmark table (`>95%` include accuracy, indexing time, `<6 GB` VRAM/RAM) in `README.md`.

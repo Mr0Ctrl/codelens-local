@@ -25,7 +25,7 @@ Each task below must be **small, runnable, understood, and verified by the user*
   - Resolve `-I` include paths, C++ function overloads, and macro-expanded functions when `compile_commands.json` and `libclang` are present.
 - [x] **Task 2.4 — Deterministic Mermaid & JSON/MD Exporter**
   - Implement `codelens diagram` for UML `classDiagram`, `#include`/`import` `flowchart LR`, control-flow `flowchart TD` (with `--depth` call-expansion & nesting cap), and folder/file `--type structure`, plus JSON/Markdown export.
-- [ ] **Task 2.5 — Architecture Hardening, Refactor & Demo Polish**
+- [x] **Task 2.5 — Architecture Hardening, Refactor & Demo Polish**
   - Split `cli.py` into `src/codelens/commands/` subcommand modules.
   - Extract shared Tree-Sitter helpers (`_node_text`, `_compact_label`) into a common parser utility.
   - Split `graph_store.py` responsibilities (graph builder, SQLite persistence, k-hop query).
