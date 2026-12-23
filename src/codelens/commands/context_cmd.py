@@ -42,8 +42,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--max-chars",
         type=int,
-        default=12000,
-        help="Maximum character budget for the assembled context packet (default: 12000).",
+        default=8000,
+        help="Maximum character budget for the assembled context packet (default: 8000).",
     )
     parser.add_argument(
         "--include-external",

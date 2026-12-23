@@ -144,7 +144,7 @@ def retrieve_hybrid_context(
     query: str,
     top_k: int = 3,
     hops: int = 1,
-    max_chars: int = 12000,
+    max_chars: int = 8000,
     include_external: bool = False,
     model_name: str = DEFAULT_EMBEDDING_MODEL,
     cache_dir: str | None = None,

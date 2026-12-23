@@ -17,6 +17,7 @@ env/
 
 # CodeLens runtime artifacts
 .codelens/
+.env
 
 # Editor / OS
 .vscode/
