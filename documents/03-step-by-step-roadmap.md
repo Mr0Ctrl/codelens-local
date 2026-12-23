@@ -43,7 +43,7 @@ Each task below must be **small, runnable, understood, and verified by the user*
   - Combine vector top-k hits with 1-hop/2-hop NetworkX caller/callee and include context, preserving `file:line` citations (`codelens context`).
 - [x] **Task 3.3 — Local SLM Integration (Ollama / `llama-server` + `qwen2.5-coder:3b`/`7b`)**
   - Zero-dependency loopback-only HTTP client, `.env` config loader (`CLI > env > .env > defaults`), explicit `num_ctx=8192`, and `codelens ask "<question>"` with verified `file:line` citations.
-- [ ] **Task 3.4 — Evaluation & Token-Savings Benchmark Suite**
+- [x] **Task 3.4 — Evaluation & Token-Savings Benchmark Suite**
   - Add reproducible benchmark script measuring `#include` resolution accuracy (`>95%` target), **token savings** (naive full-file reads vs. `codelens context`), indexing speed, and RAM/VRAM footprint (`<6 GB`).
 
 ---
