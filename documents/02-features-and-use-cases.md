@@ -31,6 +31,11 @@
 - **Primary front doors:** **CLI (`codelens`)** for humans and **on-demand `stdio` MCP (`codelens mcp`)** for AI agents.
 - **Deferred / Optional:** Offline Web UI (`codelens serve`) — deferred until CLI, SLM, Docstrings, and MCP prove real usage, since VS Code and GitHub already render exported Mermaid `.md` files.
 
+### SLM Scope Discipline (Avoiding Scope Drift)
+- **Primary job of the local SLM:** Narrow, grounded tasks over exact AST slices — generating standardized Doxygen/Google-style docstrings and concise block summaries without burning cloud tokens.
+- **Secondary helper:** `codelens ask` provides lightweight architectural Q&A using Hybrid RAG + exact `file:line` citations.
+- **Explicit non-goal:** Do **not** over-engineer the 3B local SLM or `codelens ask` into a general-purpose coding chatbot or adversarial prompt guard (e.g., chasing off-topic requests like recipes or standalone Fibonacci code). Systematic groundedness and off-topic refusal checks belong in the **Task 3.4** evaluation suite.
+
 ---
 
 ## 3. Evaluation Metrics
