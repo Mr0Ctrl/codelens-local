@@ -8,10 +8,12 @@ from typing import Sequence
 from codelens import __version__
 from codelens.commands import (
     diagram_cmd,
+    embed_cmd,
     flow_cmd,
     graph_cmd,
     index_cmd,
     scan_cmd,
+    search_cmd,
     symbols_cmd,
 )
 
@@ -32,7 +34,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command")
-    for mod in (scan_cmd, symbols_cmd, index_cmd, graph_cmd, flow_cmd, diagram_cmd):
+    for mod in (
+        scan_cmd,
+        symbols_cmd,
+        index_cmd,
+        graph_cmd,
+        flow_cmd,
+        diagram_cmd,
+        embed_cmd,
+        search_cmd,
+    ):
         mod.register(subparsers)
 
     return parser
