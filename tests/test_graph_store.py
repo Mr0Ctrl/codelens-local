@@ -210,3 +210,65 @@ def test_init_py_relative_and_submodule_imports_resolve(tmp_path: Path) -> None:
         if attrs["kind"] == "IMPORTS"
     }
     assert app_edges == {"file:pkg/utils.py", "file:pkg/__init__.py"}
+
+
+def test_ambiguous_call_prefers_imported_file_or_falls_back_to_external(
+    tmp_path: Path,
+) -> None:
+    """Ambiguous CALLS edges resolve via imports and avoid arbitrary candidates[0] links."""
+    (tmp_path / "models.py").write_text(
+        "class Symbol:\n    def to_dict(self) -> dict:\n        return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "other.py").write_text(
+        "class Payload:\n    def to_dict(self) -> dict:\n        return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "multi.py").write_text(
+        "class A:\n    def to_dict(self) -> dict:\n        return {}\n"
+        "class B:\n    def to_dict(self) -> dict:\n        return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app_imported.py").write_text(
+        "from other import Payload\n\n"
+        "def run() -> dict:\n"
+        "    return Payload().to_dict()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app_unimported.py").write_text(
+        "def run(obj) -> dict:\n"
+        "    return obj.to_dict()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app_ambig_import.py").write_text(
+        "from multi import A\n\n"
+        "def run(obj) -> dict:\n"
+        "    return obj.to_dict()\n",
+        encoding="utf-8",
+    )
+
+    assert main(["index", str(tmp_path)]) == 0
+    graph = load_graph_db(tmp_path / ".codelens" / "graph.db")
+
+    def _call_targets(src_file: str) -> set[str]:
+        return {
+            dst
+            for src, dst, attrs in graph.out_edges(data=True)
+            if attrs["kind"] == "CALLS" and graph.nodes[src].get("file_path") == src_file
+        }
+
+    # Unique match in imported file resolves to other.py::Payload::to_dict (not models.py::Symbol::to_dict)
+    imported_targets = _call_targets("app_imported.py")
+    assert any(t.startswith("sym:other.py:Payload::to_dict:") for t in imported_targets)
+    assert not any("models.py" in t for t in imported_targets)
+
+    # No import and multiple candidates -> falls back to ext:func: instead of Symbol.to_dict
+    unimported_targets = _call_targets("app_unimported.py")
+    assert "ext:func:obj.to_dict" in unimported_targets
+    assert not any("models.py" in t for t in unimported_targets)
+
+    # Multiple candidates even inside the imported file -> falls back to ext:func:
+    ambig_targets = _call_targets("app_ambig_import.py")
+    assert "ext:func:obj.to_dict" in ambig_targets
+    assert not any("models.py" in t for t in ambig_targets)
+    assert not any("multi.py" in t for t in ambig_targets)

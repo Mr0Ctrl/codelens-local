@@ -243,6 +243,13 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
                     line=imp.line,
                 )
 
+        imported_files = {
+            graph.nodes[dst].get("file_path")
+            for _, dst, attrs in graph.out_edges(f_id, data=True)
+            if attrs.get("kind") in ("IMPORTS", "INCLUDES")
+            and graph.nodes[dst].get("kind") == "file"
+        }
+
         for call in pf.calls:
             caller_id = callable_by_exact.get(
                 (call.file_path, call.caller_name, call.caller_line)
@@ -264,12 +271,30 @@ def build_graph(parsed_files: list[ParsedFile]) -> nx.MultiDiGraph:
                     callee_simple
                 )
                 if candidates:
-                    same_file = [
-                        cid
-                        for cid in candidates
-                        if graph.nodes[cid].get("file_path") == pf.file_path
-                    ]
-                    dst_id = same_file[0] if same_file else candidates[0]
+                    unique_candidates = list(dict.fromkeys(candidates))
+                    if len(unique_candidates) == 1:
+                        dst_id = unique_candidates[0]
+                    else:
+                        same_file = [
+                            cid
+                            for cid in unique_candidates
+                            if graph.nodes[cid].get("file_path") == pf.file_path
+                        ]
+                        if len(same_file) == 1:
+                            dst_id = same_file[0]
+                        elif not same_file:
+                            from_imported = [
+                                cid
+                                for cid in unique_candidates
+                                if graph.nodes[cid].get("file_path") in imported_files
+                            ]
+                            dst_id = (
+                                from_imported[0]
+                                if len(from_imported) == 1
+                                else f"ext:func:{call.callee_name}"
+                            )
+                        else:
+                            dst_id = f"ext:func:{call.callee_name}"
                 else:
                     dst_id = f"ext:func:{call.callee_name}"
 
