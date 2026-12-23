@@ -7,6 +7,7 @@ from typing import Sequence
 
 from codelens import __version__
 from codelens.commands import (
+    context_cmd,
     diagram_cmd,
     embed_cmd,
     flow_cmd,
@@ -43,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         diagram_cmd,
         embed_cmd,
         search_cmd,
+        context_cmd,
     ):
         mod.register(subparsers)
 
