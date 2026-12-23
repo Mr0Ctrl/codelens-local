@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from codelens.commands import parse_repository
-from codelens.graph_store import save_graph_db
+from codelens.graph_store import compute_file_hash, save_graph_db
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -45,8 +45,17 @@ def run(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    file_metadata: dict[str, tuple[str, float]] = {}
+    for pf in parsed_files:
+        abs_path = (root / pf.file_path).resolve()
+        if abs_path.is_file():
+            file_metadata[pf.file_path] = (
+                compute_file_hash(abs_path),
+                abs_path.stat().st_mtime,
+            )
+
     db_path = root / ".codelens" / "graph.db"
-    stats = save_graph_db(db_path, parsed_files)
+    stats = save_graph_db(db_path, parsed_files, file_metadata=file_metadata)
 
     if args.json:
         print(
