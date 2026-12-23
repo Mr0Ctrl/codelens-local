@@ -30,6 +30,9 @@ pip install -e ".[dev]"
 
 # Optional: enable libclang enrichment when compile_commands.json is present
 pip install -e ".[clang]"
+
+# Optional: enable local vector search & Hybrid RAG (LanceDB + fastembed)
+pip install -e ".[rag]"
 ```
 
 ### Core CLI Commands (Available Now)
@@ -55,9 +58,15 @@ codelens diagram . --type structure --path src/codelens
 codelens diagram . --type deps
 codelens diagram . --type flow --symbol _cmd_scan --depth 1
 codelens diagram . --type flow --symbol _cmd_scan --depth -1 --format md --out .codelens/flow.md
+
+# Local embeddings, Hybrid RAG context, and grounded SLM Q&A (zero cloud tokens)
+codelens embed .
+codelens search "where do we resolve python relative imports" . -k 3
+codelens context "telemetry buffer push" examples/sample_cpp_py -k 3 --hops 1
+codelens ask "How does run_pipeline work?" examples/sample_cpp_py
 ```
 
-*(Pass `--include-tests` on `scan`/`symbols`/`index` to include `tests/`, and `--include-external` on `graph`/`diagram` to include stdlib/third-party nodes.)*
+*(Configure local LLM backend/port/model via `.env` — see [.env.example](.env.example). Pass `--include-tests` on `scan`/`symbols`/`index` to include `tests/`, `--include-external` on `graph`/`diagram`/`context`/`ask` for stdlib/third-party nodes, and `--local-files-only` for strict offline embedding.)*
 
 ---
 
@@ -65,7 +74,8 @@ codelens diagram . --type flow --symbol _cmd_scan --depth -1 --format md --out .
 
 - [x] **Sprint 1 — File Scanner & Tree-Sitter AST Extractors:** `.gitignore`-aware C/C++/Python discovery, exact `file:line` & byte spans.
 - [x] **Sprint 2 — Static Graph, Call Graph, `libclang` & Mermaid Exporter:** SQLite + NetworkX graph store (`CONTAINS`, `IMPORTS`, `INCLUDES`, `INHERITS`, `CALLS`), optional `compile_commands.json` enrichment, and deterministic UML/dependency/structure/CFG Mermaid diagrams.
-- [ ] **Sprint 3 — Local Embeddings & Local SLM (`codelens ask`):** Incremental indexing, `LanceDB` + `fastembed`, Hybrid RAG, and `llama.cpp` (`Qwen2.5-Coder-7B-Q4_K_M`).
+- [x] **Sprint 3.1–3.3 — Local Embeddings, Hybrid RAG & Local SLM (`codelens embed/search/context/ask`):** Incremental SHA-256 indexing, `LanceDB` + `fastembed`, priority BFS graph expansion, loopback-only Ollama/`llama-server` client (`qwen2.5-coder:3b` default, `7b` supported).
+- [ ] **Sprint 3.4 — Evaluation & Token-Savings Benchmark Suite.**
 - [ ] **Sprint 4 — Non-Destructive Docstrings & Local MCP Server:** Dry-run `.patch` + `--write` with timestamped backups (`codelens doc`) and `stdio` MCP server (`codelens mcp`).
 - [ ] **Sprint 5 — Offline Web UI & Standalone Binary:** Zero-CDN `FastAPI` + `HTMX` + bundled `Mermaid.js` (`codelens serve`) and `PyInstaller` / `pipx` packaging.
 
