@@ -19,3 +19,16 @@ Never feed raw, arbitrarily chunked text to an LLM first. Instead:
 | **Local SLM Runtime** | `llama.cpp` (`llama-cpp-python` or `llama-server`) with `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` | Fits within `<6 GB` VRAM/RAM on workstation GPUs (e.g., RTX 3070 8 GB) and runs 100% air-gapped. |
 | **Docstring Delivery** | Dry-run `.patch` + `.codelens/docs.json` by default; `--write` inserts in-place after creating a timestamped backup | Preserves source safety by default while allowing opt-in in-place Doxygen (C/C++) and Google-style (Python) docstrings. |
 | **Delivery Phases** | Phase 1: Core Engine + CLI + Local MCP Server + machine-readable docs.<br>Phase 2: `FastAPI` + lightweight offline Web UI (`HTML/HTMX` + local `Mermaid.js`). | Keeps core intelligence decoupled from the browser UI and immediately usable by both humans and local LLM agents. |
+
+---
+
+## 3. Hybrid RAG & Incremental Indexing Decisions (Sprint 3)
+
+| Decision Area | Choice | Rationale |
+| :--- | :--- | :--- |
+| **Chunking Strategy** | Context-enriched AST-isolated chunks (`function`, `method`, `class`, `struct`) | Uses exact `start_byte:end_byte` slices prepended with `file:line`, `language`, `kind`, `parent`, and `signature`. Never splits functions in half and gives short bodies semantic identity. Capped at `6000` chars to respect embedding token limits. |
+| **Incremental Sync** | SHA-256 `content_hash` + `mtime` in SQLite `files` table, mirrored per row in LanceDB | Embedding inference is the slowest indexing step. Comparing SHA-256 hashes (instead of only timestamps) guarantees unchanged files are skipped and modified/deleted symbols are replaced in-place via delta delete+insert. |
+| **Default Embedding Model** | `BAAI/bge-small-en-v1.5` (384-dim ONNX via `fastembed`) | Small, fast on CPU, no PyTorch dependency, and strong baseline accuracy for code+signature retrieval. Configurable via `--model-name`. |
+| **Air-Gapped Model Loading** | `--cache-dir` + `--local-files-only` flags | Model files are cached once on a connected machine (or copied offline); runtime commands enforce zero outbound network calls when `--local-files-only` is set. |
+| **Optional Extras** | `pip install -e ".[rag]"` (`lancedb`, `fastembed`) | Keeps Sprint 1–2 static analysis and CI lightweight. Note: environments with NumPy `1.26.x` should pin `pyarrow>=16,<20` because `pyarrow 27+` requires NumPy `2.0+`. |
+| **Retrieval Pipeline** | Vector top-k (`LanceDB`) → 1-hop/2-hop graph expansion (`NetworkX`) → local SLM (`llama.cpp`) | Vector search captures *meaning* (fuzzy queries), while the graph captures *structure* (exact callers/callees, inheritance, `#include`s). Every retrieved block keeps exact `file:line` citations for strict grounding. |

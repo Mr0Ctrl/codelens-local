@@ -36,7 +36,7 @@ Each task below must be **small, runnable, understood, and verified by the user*
 ---
 
 ## Sprint 3: Local Embeddings & Local SLM (Hybrid RAG)
-- [ ] **Task 3.1 — Incremental Indexing & Local Vector Store (`LanceDB` + `fastembed`)**
+- [x] **Task 3.1 — Incremental Indexing & Local Vector Store (`LanceDB` + `fastembed`)**
   - Track `file_hash` / `mtime` in SQLite `files` table so `codelens index` only re-parses and re-embeds modified files.
   - Embed AST-isolated symbol blocks locally into `.codelens/vectors/` with zero outbound network calls.
 - [ ] **Task 3.2 — Hybrid Retriever (Vector + Graph Expansion)**
