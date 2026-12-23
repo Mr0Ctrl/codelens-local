@@ -10,6 +10,7 @@ from codelens.config import (
     DEFAULT_LLM_BACKEND,
     DEFAULT_LLM_BASE_URL,
     DEFAULT_LLM_MODEL,
+    DEFAULT_LLM_TEMPERATURE,
     load_config,
 )
 from codelens.llm_client import generate_chat, validate_loopback_url
@@ -22,6 +23,7 @@ def test_config_precedence_cli_over_env_over_dotenv_over_defaults(
     monkeypatch.delenv("CODELENS_LLM_BACKEND", raising=False)
     monkeypatch.delenv("CODELENS_LLM_BASE_URL", raising=False)
     monkeypatch.delenv("CODELENS_LLM_MODEL", raising=False)
+    monkeypatch.delenv("CODELENS_LLM_TEMPERATURE", raising=False)
     monkeypatch.delenv("CODELENS_LOCAL_FILES_ONLY", raising=False)
 
     # 1. Defaults
@@ -29,6 +31,7 @@ def test_config_precedence_cli_over_env_over_dotenv_over_defaults(
     assert cfg_default.llm_backend == DEFAULT_LLM_BACKEND
     assert cfg_default.llm_base_url == DEFAULT_LLM_BASE_URL
     assert cfg_default.llm_model == DEFAULT_LLM_MODEL
+    assert cfg_default.llm_temperature == DEFAULT_LLM_TEMPERATURE
     assert cfg_default.local_files_only is False
 
     # 2. .env overrides defaults
@@ -36,6 +39,7 @@ def test_config_precedence_cli_over_env_over_dotenv_over_defaults(
         "CODELENS_LLM_BACKEND=openai\n"
         "CODELENS_LLM_BASE_URL=http://127.0.0.1:8085/v1\n"
         "CODELENS_LLM_MODEL=custom-3b\n"
+        "CODELENS_LLM_TEMPERATURE=0.0\n"
         "CODELENS_LOCAL_FILES_ONLY=1\n",
         encoding="utf-8",
     )
@@ -43,16 +47,20 @@ def test_config_precedence_cli_over_env_over_dotenv_over_defaults(
     assert cfg_dotenv.llm_backend == "openai"
     assert cfg_dotenv.llm_base_url == "http://127.0.0.1:8085/v1"
     assert cfg_dotenv.llm_model == "custom-3b"
+    assert cfg_dotenv.llm_temperature == 0.0
     assert cfg_dotenv.local_files_only is True
 
     # 3. Environment variable overrides .env
     monkeypatch.setenv("CODELENS_LLM_MODEL", "env-7b")
+    monkeypatch.setenv("CODELENS_LLM_TEMPERATURE", "0.25")
     cfg_env = load_config(tmp_path)
     assert cfg_env.llm_model == "env-7b"
+    assert cfg_env.llm_temperature == 0.25
 
     # 4. Explicit CLI argument overrides env
-    cfg_cli = load_config(tmp_path, llm_model="cli-override")
+    cfg_cli = load_config(tmp_path, llm_model="cli-override", llm_temperature=0.0)
     assert cfg_cli.llm_model == "cli-override"
+    assert cfg_cli.llm_temperature == 0.0
 
 
 def test_validate_loopback_url_allows_local_and_blocks_external() -> None:

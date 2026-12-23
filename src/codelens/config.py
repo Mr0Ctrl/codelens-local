@@ -10,6 +10,7 @@ DEFAULT_LLM_BACKEND = "ollama"
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_LLM_MODEL = "qwen2.5-coder:3b"
 DEFAULT_LLM_NUM_CTX = 8192
+DEFAULT_LLM_TEMPERATURE = 0.1
 DEFAULT_LLM_TIMEOUT = 120.0
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 
@@ -22,6 +23,7 @@ class CodeLensConfig:
     llm_base_url: str = DEFAULT_LLM_BASE_URL
     llm_model: str = DEFAULT_LLM_MODEL
     llm_num_ctx: int = DEFAULT_LLM_NUM_CTX
+    llm_temperature: float = DEFAULT_LLM_TEMPERATURE
     llm_timeout: float = DEFAULT_LLM_TIMEOUT
     embed_model: str = DEFAULT_EMBEDDING_MODEL
     cache_dir: str | None = None
@@ -59,6 +61,7 @@ def load_config(
     llm_base_url: str | None = None,
     llm_model: str | None = None,
     llm_num_ctx: int | None = None,
+    llm_temperature: float | None = None,
     llm_timeout: float | None = None,
     embed_model: str | None = None,
     cache_dir: str | None = None,
@@ -84,6 +87,13 @@ def load_config(
         else (int(num_ctx_raw) if num_ctx_raw else DEFAULT_LLM_NUM_CTX)
     )
 
+    temperature_raw = _get("CODELENS_LLM_TEMPERATURE")
+    resolved_temperature = (
+        llm_temperature
+        if llm_temperature is not None
+        else (float(temperature_raw) if temperature_raw else DEFAULT_LLM_TEMPERATURE)
+    )
+
     timeout_raw = _get("CODELENS_LLM_TIMEOUT")
     resolved_timeout = (
         llm_timeout
@@ -102,6 +112,7 @@ def load_config(
         llm_base_url=(llm_base_url or _get("CODELENS_LLM_BASE_URL") or DEFAULT_LLM_BASE_URL).strip(),
         llm_model=(llm_model or _get("CODELENS_LLM_MODEL") or DEFAULT_LLM_MODEL).strip(),
         llm_num_ctx=resolved_num_ctx,
+        llm_temperature=resolved_temperature,
         llm_timeout=resolved_timeout,
         embed_model=(embed_model or _get("CODELENS_EMBED_MODEL") or DEFAULT_EMBEDDING_MODEL).strip(),
         cache_dir=cache_dir or _get("CODELENS_CACHE_DIR") or None,

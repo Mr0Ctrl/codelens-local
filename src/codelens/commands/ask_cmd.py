@@ -53,6 +53,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Explicit Ollama runtime context window (overrides CODELENS_LLM_NUM_CTX; default: 8192).",
     )
     parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Sampling temperature for local SLM generation (overrides CODELENS_LLM_TEMPERATURE; default: 0.1).",
+    )
+    parser.add_argument(
         "--include-external",
         action="store_true",
         help="Include external stdlib/third-party graph nodes (omitted by default).",
@@ -111,6 +117,7 @@ def run(args: argparse.Namespace) -> int:
         llm_base_url=args.base_url,
         llm_model=args.model,
         llm_num_ctx=args.num_ctx,
+        llm_temperature=args.temperature,
         embed_model=args.embed_model,
         cache_dir=args.cache_dir,
         local_files_only=args.local_files_only,
@@ -140,6 +147,7 @@ def run(args: argparse.Namespace) -> int:
             system_prompt=CODE_QA_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             num_ctx=cfg.llm_num_ctx,
+            temperature=cfg.llm_temperature,
             timeout=cfg.llm_timeout,
         )
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
