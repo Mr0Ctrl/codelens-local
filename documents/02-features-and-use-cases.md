@@ -21,15 +21,21 @@
 
 ---
 
-## 2. Primary Use Cases
-- **Onboarding to Legacy Air-Gapped Codebases:** Point `codelens` at an unfamiliar 20k+ line C/C++ repository to visualize class/include structure and trace where subsystems (e.g., telemetry buffers, packet handlers) are implemented and called.
-- **Safe Documentation Backfill:** Generate compliant Doxygen/Google docstrings for undocumented legacy functions without altering compiled logic.
-- **Local AI Agent Grounding (MCP):** Give local coding assistants deterministic call-graph and AST lookup tools instead of blind text grep.
+## 2. Primary Use Cases & Product Positioning
+- **Understanding Rapidly AI-Generated Code:** Map structure, call graphs, and branching control flow (`codelens diagram`, `codelens flow`) in fast-moving codebases so humans regain clarity. *(Future lightweight `codelens audit`: flag circular dependencies, uncalled functions, deeply nested blocks, and undocumented public symbols with zero LLM tokens.)*
+- **Cutting AI Agent Token Burn (MCP):** Give coding assistants deterministic AST, call-graph, and budget-bounded Hybrid RAG tools (`codelens context`, `codelens mcp`) over `stdio` so agents stop burning tens of thousands of tokens reading full files blindly.
+- **Local SLM Offload for Safe Documentation:** Offload docstring generation and minimal code-summary tasks to a quantized local SLM (`Qwen2.5-Coder-7B-Instruct-Q4_K_M`) instead of burning expensive frontier-model tokens—generating compliant Doxygen/Google docstrings for both humans and LLMs.
+- **Onboarding to Legacy Air-Gapped Codebases:** Point `codelens` at an unfamiliar 20k+ line C/C++ repository with zero outbound network traffic.
+
+### Interface Focus Decision
+- **Primary front doors:** **CLI (`codelens`)** for humans and **on-demand `stdio` MCP (`codelens mcp`)** for AI agents.
+- **Deferred / Optional:** Offline Web UI (`codelens serve`) — deferred until CLI, SLM, Docstrings, and MCP prove real usage, since VS Code and GitHub already render exported Mermaid `.md` files.
 
 ---
 
-## 3. Evaluation Metrics (from Proposal)
+## 3. Evaluation Metrics
 - **Dependency Resolution:** `>95%` accuracy on complex C/C++ `#include` graphs.
-- **Schema Extraction:** Valid UML class mapping & control-flow execution sequences.
+- **Token Savings:** Side-by-side comparison of naive full-file agent reads vs. `codelens context` (exact `file:line` citations, fewer tokens).
+- **Schema Extraction:** Valid UML class mapping, folder/file structure diagrams, & branching control-flow execution sequences.
 - **Docstring Compliance:** Generated comments pass Doxygen / Sphinx schema checks with zero logic changes.
 - **Hardware Footprint:** `<6 GB` VRAM/RAM on local workstations with zero outbound network traffic.

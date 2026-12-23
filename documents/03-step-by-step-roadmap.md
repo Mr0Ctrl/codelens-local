@@ -39,12 +39,12 @@ Each task below must be **small, runnable, understood, and verified by the user*
 - [x] **Task 3.1 — Incremental Indexing & Local Vector Store (`LanceDB` + `fastembed`)**
   - Track `file_hash` / `mtime` in SQLite `files` table so `codelens index` only re-parses and re-embeds modified files.
   - Embed AST-isolated symbol blocks locally into `.codelens/vectors/` with zero outbound network calls.
-- [ ] **Task 3.2 — Hybrid Retriever (Vector + Graph Expansion)**
-  - Combine vector top-k hits with 1-hop/2-hop NetworkX caller/callee and include context, preserving `file:line` citations.
+- [x] **Task 3.2 — Hybrid Retriever (Vector + Graph Expansion)**
+  - Combine vector top-k hits with 1-hop/2-hop NetworkX caller/callee and include context, preserving `file:line` citations (`codelens context`).
 - [ ] **Task 3.3 — Local SLM Integration (`llama.cpp` + `Qwen2.5-Coder-7B-Instruct-Q4_K_M`)**
   - Connect real local GGUF inference for `codelens ask "<question>"` within `<6 GB` VRAM/RAM and `file:line` citations.
-- [ ] **Task 3.4 — Evaluation & Benchmark Suite**
-  - Add reproducible benchmark script measuring `#include` resolution accuracy (`>95%` target), indexing speed on a real C++ repo, and RAM/VRAM footprint (`<6 GB`).
+- [ ] **Task 3.4 — Evaluation & Token-Savings Benchmark Suite**
+  - Add reproducible benchmark script measuring `#include` resolution accuracy (`>95%` target), **token savings** (naive full-file reads vs. `codelens context`), indexing speed, and RAM/VRAM footprint (`<6 GB`).
 
 ---
 
@@ -58,9 +58,9 @@ Each task below must be **small, runnable, understood, and verified by the user*
 
 ---
 
-## Sprint 5: Offline Web UI & Standalone Distribution
+## Sprint 5: Offline Web UI & Standalone Distribution *(Optional / Deferred)*
 - [ ] **Task 5.1 — FastAPI Backend & Repo Explorer API**
-  - Implement `codelens serve <repo>` serving local JSON/HTML endpoints on `127.0.0.1:8765` with zero external requests.
+  - Implement `codelens serve <repo>` serving local JSON/HTML endpoints on `127.0.0.1:8765` with zero external requests *(only after CLI + SLM + Docstrings + MCP are complete)*.
 - [ ] **Task 5.2 — Offline HTMX + Bundled `Mermaid.js` UI**
   - Bundle `HTMX` and `Mermaid.js` locally (zero CDN calls) for interactive symbol search, diagrams, and Q&A.
 - [ ] **Task 5.3 — Standalone Binary Packaging (`PyInstaller` / `pipx`)**
