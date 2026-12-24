@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from codelens.commands import ensure_graph_db
 from codelens.graph_store import load_graph_db, query_k_hop
 
 
@@ -49,10 +50,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def run(args: argparse.Namespace) -> int:
     """Execute the `codelens graph` subcommand."""
-    db_path = Path(args.repo_path).resolve() / ".codelens" / "graph.db"
     try:
+        db_path = ensure_graph_db(args.repo_path)
         graph = load_graph_db(db_path)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

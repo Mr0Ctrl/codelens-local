@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from codelens.commands import ensure_vector_index
 from codelens.vector_store import DEFAULT_EMBEDDING_MODEL, search_vectors
 
 
@@ -58,6 +59,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 def run(args: argparse.Namespace) -> int:
     """Execute the `codelens search` subcommand."""
     try:
+        ensure_vector_index(
+            args.repo_path,
+            model_name=args.model_name,
+            cache_dir=args.cache_dir,
+            local_files_only=args.local_files_only,
+        )
         hits = search_vectors(
             repo_root=args.repo_path,
             query=args.query,
@@ -66,7 +73,7 @@ def run(args: argparse.Namespace) -> int:
             cache_dir=args.cache_dir,
             local_files_only=args.local_files_only,
         )
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (FileNotFoundError, NotADirectoryError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

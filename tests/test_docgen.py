@@ -152,11 +152,12 @@ def test_generate_docs_dry_run_creates_json_and_patch_without_modifying_source(
 def test_cli_doc_missing_db_returns_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`codelens doc` exits cleanly with status 1 if graph.db is missing."""
+    """`codelens doc` auto-indexes a fresh repo when graph.db does not exist yet."""
     rc = main(["doc", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "Error:" in err
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert (tmp_path / ".codelens" / "graph.db").is_file()
+    assert "Auto-indexing" in captured.err
 
 
 def test_generate_docs_write_creates_timestamped_backup_and_applies_safely(

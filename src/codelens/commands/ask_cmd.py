@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from codelens.commands import ensure_vector_index
 from codelens.config import load_config
 from codelens.llm_client import CODE_QA_SYSTEM_PROMPT, generate_chat
 from codelens.retriever import retrieve_hybrid_context
@@ -124,6 +125,12 @@ def run(args: argparse.Namespace) -> int:
     )
 
     try:
+        ensure_vector_index(
+            args.repo_path,
+            model_name=cfg.embed_model,
+            cache_dir=cfg.cache_dir,
+            local_files_only=cfg.local_files_only,
+        )
         ctx = retrieve_hybrid_context(
             repo_root=args.repo_path,
             query=args.question,
@@ -150,7 +157,7 @@ def run(args: argparse.Namespace) -> int:
             temperature=cfg.llm_temperature,
             timeout=cfg.llm_timeout,
         )
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+    except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from codelens.commands import ensure_graph_db
 from codelens.config import load_config
 from codelens.docgen import generate_docs_for_repo
 
@@ -130,6 +131,7 @@ def run(args: argparse.Namespace) -> int:
     )
 
     try:
+        ensure_graph_db(args.repo_path)
         result = generate_docs_for_repo(
             args.repo_path,
             cfg=cfg,
@@ -143,7 +145,7 @@ def run(args: argparse.Namespace) -> int:
             write=args.write,
             backup_dir=args.backup_dir,
         )
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+    except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

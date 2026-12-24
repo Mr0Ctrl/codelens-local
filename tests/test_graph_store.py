@@ -114,11 +114,14 @@ def test_cli_index_and_graph_commands(
 def test_cli_graph_missing_db_returns_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`codelens graph` returns 1 when .codelens/graph.db does not exist."""
+    """`codelens graph` auto-initializes .codelens/graph.db on a fresh repo."""
+    (tmp_path / "hello.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
     rc = main(["graph", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "Error:" in err
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert (tmp_path / ".codelens" / "graph.db").is_file()
+    assert "Auto-indexing" in captured.err
+    assert "Nodes:" in captured.out
 
 
 def test_cli_graph_and_diagram_exclude_external_by_default(
