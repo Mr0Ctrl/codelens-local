@@ -10,6 +10,7 @@ from codelens.commands import (
     ask_cmd,
     context_cmd,
     diagram_cmd,
+    doc_cmd,
     embed_cmd,
     flow_cmd,
     graph_cmd,
@@ -47,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
         search_cmd,
         context_cmd,
         ask_cmd,
+        doc_cmd,
     ):
         mod.register(subparsers)
 

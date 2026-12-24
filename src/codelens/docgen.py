@@ -1,0 +1,500 @@
+"""Non-destructive docstring synthesis (Doxygen for C/C++, Google-style for Python)."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from codelens.config import CodeLensConfig
+from codelens.graph_store import load_graph_db
+from codelens.llm_client import LLMResponse, generate_chat
+
+_DOC_KINDS = frozenset({"function", "method", "class", "struct"})
+_FENCE_RE = re.compile(r"^```[a-zA-Z0-9_+-]*\s*\n(.*?)\n?```\s*$", re.DOTALL)
+
+DOC_SYSTEM_PROMPT_DOXYGEN = (
+    "You are CodeLens-Local, a technical documentation generator for C and C++. "
+    "Write ONLY a Doxygen doc comment block (`/** ... */`) for the provided symbol.\n"
+    "Rules:\n"
+    "1. Start with `/**` and end with `*/`.\n"
+    "2. Include `@brief` describing what the symbol actually does in the snippet.\n"
+    "3. Include `@param` ONLY for parameters present in the signature.\n"
+    "4. Include `@return` ONLY if the function returns a non-void value.\n"
+    "5. Do NOT include markdown code fences, explanations, or any code outside `/** ... */`.\n"
+    "6. Never invent behavior, parameters, or side effects absent from the code."
+)
+
+DOC_SYSTEM_PROMPT_GOOGLE = (
+    "You are CodeLens-Local, a technical documentation generator for Python. "
+    'Write ONLY a Google-style docstring (`"""..."""`) for the provided symbol.\n'
+    "Rules:\n"
+    '1. Start and end with `"""`.\n'
+    "2. Begin with a concise one-line summary of what the symbol actually does.\n"
+    "3. Include `Args:` ONLY for real parameters present in the signature (omit `self`/`cls`).\n"
+    "4. Include `Returns:` ONLY if the function returns a meaningful value.\n"
+    "5. Include `Raises:` ONLY if the snippet explicitly raises an exception.\n"
+    "6. Do NOT include markdown code fences, explanations, or any code outside the docstring.\n"
+    "7. Never invent behavior, parameters, or exceptions absent from the code."
+)
+
+
+@dataclass(frozen=True)
+class TargetSymbol:
+    """AST symbol selected from `.codelens/graph.db` for docstring synthesis."""
+
+    symbol_id: str
+    file_path: str
+    language: str
+    kind: str
+    name: str
+    parent: str | None
+    start_line: int
+    end_line: int
+    start_byte: int | None
+    end_byte: int | None
+    parameters: list[str]
+    return_type: str | None
+    has_existing_doc: bool
+
+
+@dataclass(frozen=True)
+class DocEntry:
+    """Generated docstring entry and its exact dry-run insertion location."""
+
+    symbol_id: str
+    file_path: str
+    language: str
+    kind: str
+    name: str
+    parent: str | None
+    start_line: int
+    end_line: int
+    style: str  # "doxygen" or "google"
+    insert_line: int  # 1-indexed line before which the block is inserted
+    docstring: str  # formatted with target indentation
+    has_existing_doc: bool
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize entry to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class DocGenerationResult:
+    """Summary of a dry-run docstring generation pass."""
+
+    repo_root: Path
+    entries: list[DocEntry]
+    patch_text: str
+    docs_json_path: Path
+    docs_patch_path: Path
+    skipped_documented: int
+    model: str
+    backend: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize summary metadata to a JSON-compatible dictionary."""
+        return {
+            "repo_root": str(self.repo_root),
+            "backend": self.backend,
+            "model": self.model,
+            "generated_count": len(self.entries),
+            "skipped_documented": self.skipped_documented,
+            "docs_json_path": str(self.docs_json_path),
+            "docs_patch_path": str(self.docs_patch_path),
+            "entries": [e.to_dict() for e in self.entries],
+        }
+
+
+def _strip_markdown_fences(text: str) -> str:
+    """Remove accidental markdown code fences wrapped around LLM output."""
+    cleaned = text.strip()
+    match = _FENCE_RE.match(cleaned)
+    if match:
+        cleaned = match.group(1).strip()
+    return cleaned
+
+
+def _leading_whitespace(line: str) -> str:
+    """Return the leading spaces/tabs of a line."""
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _find_python_body_insert(lines: list[str], start_line: int) -> tuple[int, str, bool]:
+    """Locate insertion line (1-indexed), body indentation, and existing-doc flag for Python."""
+    idx = max(0, start_line - 1)
+    header_indent = _leading_whitespace(lines[idx]) if idx < len(lines) else ""
+
+    # Advance past multi-line `def`/`class` signature to the closing `:`.
+    paren_depth = 0
+    header_end = idx
+    for i in range(idx, len(lines)):
+        line = lines[i]
+        code_part = line.split("#", 1)[0]
+        paren_depth += code_part.count("(") - code_part.count(")")
+        if paren_depth <= 0 and code_part.rstrip().endswith(":"):
+            header_end = i
+            break
+
+    # Find first non-blank line in the body to detect indentation & existing docstring.
+    body_idx = header_end + 1
+    while body_idx < len(lines) and not lines[body_idx].strip():
+        body_idx += 1
+
+    body_indent = f"{header_indent}    "
+    has_doc = False
+    if body_idx < len(lines):
+        candidate_indent = _leading_whitespace(lines[body_idx])
+        if len(candidate_indent) > len(header_indent):
+            body_indent = candidate_indent
+            stripped = lines[body_idx].lstrip()
+            if stripped.startswith(('"""', "'''", 'r"""', "r'''", 'f"""', "f'''")):
+                has_doc = True
+
+    # Insert immediately after the signature line (1-indexed: header_end + 2).
+    return header_end + 2, body_indent, has_doc
+
+
+def _has_c_cpp_doc_comment(lines: list[str], start_line: int) -> bool:
+    """Return True if a Doxygen/block/doc comment immediately precedes `start_line`."""
+    idx = start_line - 2  # line immediately above start_line (0-indexed)
+    while idx >= 0 and not lines[idx].strip():
+        idx -= 1
+    if idx < 0:
+        return False
+    stripped = lines[idx].strip()
+    return stripped.endswith("*/") or stripped.startswith("///") or stripped.startswith("//!")
+
+
+def _format_doxygen(raw: str, indent: str) -> str:
+    """Normalize LLM output into an indented Doxygen `/** ... */` comment block."""
+    text = _strip_markdown_fences(raw)
+    if not text:
+        return f"{indent}/** @brief Summary unavailable. */"
+
+    # Extract only the first /** ... */ block to drop any echoed code after `*/`.
+    start_idx = text.find("/**")
+    if start_idx != -1:
+        end_idx = text.find("*/", start_idx + 3)
+        if end_idx != -1:
+            text = text[start_idx : end_idx + 2]
+        else:
+            text = text[start_idx:]
+
+    lines = text.splitlines()
+    if not lines[0].lstrip().startswith("/**"):
+        body_lines = [f"{indent} * {ln.strip()}" if ln.strip() else f"{indent} *" for ln in lines]
+        return "\n".join([f"{indent}/**", *body_lines, f"{indent} */"])
+
+    if len(lines) == 1:
+        return f"{indent}{lines[0].strip()}"
+
+    formatted: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped:
+            formatted.append(f"{indent} *")
+        elif stripped.startswith("/**"):
+            formatted.append(f"{indent}{stripped}")
+        elif stripped == "*/":
+            formatted.append(f"{indent} */")
+        elif stripped.startswith("*"):
+            formatted.append(f"{indent} {stripped}")
+        else:
+            formatted.append(f"{indent} * {stripped}")
+    if not formatted[-1].rstrip().endswith("*/"):
+        formatted.append(f"{indent} */")
+    return "\n".join(formatted)
+
+
+def _format_google_docstring(raw: str, indent: str) -> str:
+    """Normalize LLM output into an indented Python triple-quoted docstring."""
+    text = _strip_markdown_fences(raw)
+    if not text:
+        return f'{indent}"""Summary unavailable."""'
+
+    # Extract only the first triple-quoted block to drop any echoed code.
+    q_match = re.search(r'("""|\'\'\')(.*?)\1', text, flags=re.DOTALL)
+    if q_match:
+        text = f'"""{q_match.group(2)}"""'
+    else:
+        if not text.startswith('"""'):
+            text = f'"""{text}'
+        if not text.endswith('"""') or text == '"""':
+            text = f'{text}"""'
+
+    lines = text.splitlines()
+    if len(lines) == 1:
+        return f"{indent}{lines[0].strip()}"
+
+    # Dedent interior lines relative to the smallest common indent after line 0.
+    tail = lines[1:]
+    non_empty_indents = [
+        len(_leading_whitespace(ln)) for ln in tail if ln.strip()
+    ]
+    min_indent = min(non_empty_indents) if non_empty_indents else 0
+
+    out = [f"{indent}{lines[0].strip()}"]
+    for ln in tail:
+        if not ln.strip():
+            out.append("")
+        else:
+            out.append(f"{indent}{ln[min_indent:]}")
+    return "\n".join(out)
+
+
+def _slice_symbol_code(repo_root: Path, sym: TargetSymbol) -> str:
+    """Extract exact source text for a symbol using byte offsets (line fallback)."""
+    abs_path = (repo_root / sym.file_path).resolve()
+    if not abs_path.is_file():
+        return ""
+    raw_bytes = abs_path.read_bytes()
+    if (
+        sym.start_byte is not None
+        and sym.end_byte is not None
+        and 0 <= sym.start_byte < sym.end_byte <= len(raw_bytes)
+    ):
+        return raw_bytes[sym.start_byte : sym.end_byte].decode("utf-8", errors="replace")
+
+    lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+    start_idx = max(0, sym.start_line - 1)
+    end_idx = min(len(lines), sym.end_line)
+    return "\n".join(lines[start_idx:end_idx])
+
+
+def select_target_symbols(
+    repo_root: Path | str,
+    *,
+    file_filter: str | None = None,
+    symbol_filter: str | None = None,
+    include_documented: bool = False,
+    max_symbols: int | None = None,
+) -> tuple[list[TargetSymbol], int]:
+    """Select candidate symbols from `.codelens/graph.db` and count skipped documented ones."""
+    root = Path(repo_root).resolve()
+    db_path = root / ".codelens" / "graph.db"
+    graph = load_graph_db(db_path)
+
+    file_cache: dict[str, list[str]] = {}
+    targets: list[TargetSymbol] = []
+    skipped_documented = 0
+
+    for node_id, attrs in graph.nodes(data=True):
+        kind = attrs.get("kind")
+        if kind not in _DOC_KINDS:
+            continue
+        file_path = attrs.get("file_path")
+        name = attrs.get("name")
+        language = attrs.get("language") or ""
+        start_line = attrs.get("start_line")
+        end_line = attrs.get("end_line") or start_line
+        if not file_path or not name or not start_line:
+            continue
+
+        if file_filter and file_filter not in file_path:
+            continue
+        if symbol_filter:
+            qual = f"{attrs['parent']}.{name}" if attrs.get("parent") else name
+            if symbol_filter != name and symbol_filter != qual:
+                continue
+
+        if file_path not in file_cache:
+            abs_path = (root / file_path).resolve()
+            file_cache[file_path] = (
+                abs_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if abs_path.is_file()
+                else []
+            )
+        lines = file_cache[file_path]
+
+        if language == "python":
+            _, _, has_doc = _find_python_body_insert(lines, int(start_line))
+        else:
+            has_doc = _has_c_cpp_doc_comment(lines, int(start_line))
+
+        if has_doc and not include_documented:
+            skipped_documented += 1
+            continue
+
+        targets.append(
+            TargetSymbol(
+                symbol_id=str(node_id),
+                file_path=str(file_path),
+                language=str(language),
+                kind=str(kind),
+                name=str(name),
+                parent=attrs.get("parent"),
+                start_line=int(start_line),
+                end_line=int(end_line),
+                start_byte=attrs.get("start_byte"),
+                end_byte=attrs.get("end_byte"),
+                parameters=list(attrs.get("parameters") or []),
+                return_type=attrs.get("return_type"),
+                has_existing_doc=has_doc,
+            )
+        )
+
+    targets.sort(key=lambda s: (s.file_path, s.start_line, s.name))
+    if max_symbols is not None and max_symbols >= 0:
+        targets = targets[:max_symbols]
+    return targets, skipped_documented
+
+
+def build_unified_patch(repo_root: Path | str, entries: list[DocEntry]) -> str:
+    """Build a non-destructive unified diff patch for all generated docstring entries."""
+    root = Path(repo_root).resolve()
+    by_file: dict[str, list[DocEntry]] = {}
+    for entry in entries:
+        by_file.setdefault(entry.file_path, []).append(entry)
+
+    chunks: list[str] = []
+    for file_path in sorted(by_file):
+        abs_path = (root / file_path).resolve()
+        if not abs_path.is_file():
+            continue
+        original_text = abs_path.read_text(encoding="utf-8", errors="replace")
+        original_lines = original_text.splitlines(keepends=True)
+        patched_lines = list(original_lines)
+
+        # Insert from bottom to top so earlier line numbers stay valid.
+        for entry in sorted(by_file[file_path], key=lambda e: e.insert_line, reverse=True):
+            idx = max(0, min(len(patched_lines), entry.insert_line - 1))
+            doc_lines = [f"{ln}\n" for ln in entry.docstring.splitlines()]
+            patched_lines[idx:idx] = doc_lines
+
+        diff = difflib.unified_diff(
+            original_lines,
+            patched_lines,
+            fromfile=f"a/{file_path}",
+            tofile=f"b/{file_path}",
+            n=3,
+        )
+        chunk = "".join(diff)
+        if chunk:
+            chunks.append(chunk)
+
+    return "\n".join(chunks)
+
+
+def generate_docs_for_repo(
+    repo_root: Path | str,
+    *,
+    cfg: CodeLensConfig,
+    file_filter: str | None = None,
+    symbol_filter: str | None = None,
+    include_documented: bool = False,
+    max_symbols: int | None = None,
+    output_json: Path | str | None = None,
+    output_patch: Path | str | None = None,
+    llm_fn: Callable[..., LLMResponse] = generate_chat,
+) -> DocGenerationResult:
+    """Generate docstrings via local SLM and export dry-run JSON + unified patch."""
+    root = Path(repo_root).resolve()
+    targets, skipped_documented = select_target_symbols(
+        root,
+        file_filter=file_filter,
+        symbol_filter=symbol_filter,
+        include_documented=include_documented,
+        max_symbols=max_symbols,
+    )
+
+    entries: list[DocEntry] = []
+    file_cache: dict[str, list[str]] = {}
+
+    for sym in targets:
+        if sym.file_path not in file_cache:
+            abs_path = (root / sym.file_path).resolve()
+            file_cache[sym.file_path] = (
+                abs_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if abs_path.is_file()
+                else []
+            )
+        lines = file_cache[sym.file_path]
+        code = _slice_symbol_code(root, sym)
+        owner = f"{sym.parent}." if sym.parent else ""
+
+        if sym.language == "python":
+            style = "google"
+            system_prompt = DOC_SYSTEM_PROMPT_GOOGLE
+            insert_line, indent, _ = _find_python_body_insert(lines, sym.start_line)
+        else:
+            style = "doxygen"
+            system_prompt = DOC_SYSTEM_PROMPT_DOXYGEN
+            insert_line = sym.start_line
+            indent = (
+                _leading_whitespace(lines[sym.start_line - 1])
+                if 0 <= sym.start_line - 1 < len(lines)
+                else ""
+            )
+
+        user_prompt = (
+            f"File: {sym.file_path}:{sym.start_line}-{sym.end_line}\n"
+            f"Language: {sym.language}\n"
+            f"Symbol: {sym.kind} {owner}{sym.name}\n"
+            f"Parameters: {', '.join(sym.parameters) if sym.parameters else '(none)'}\n"
+            f"Return type: {sym.return_type or '(unspecified)'}\n\n"
+            f"```{sym.language}\n{code.rstrip()}\n```"
+        )
+
+        resp = llm_fn(
+            backend=cfg.llm_backend,
+            base_url=cfg.llm_base_url,
+            model=cfg.llm_model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            num_ctx=cfg.llm_num_ctx,
+            temperature=cfg.llm_temperature,
+            timeout=cfg.llm_timeout,
+        )
+
+        formatted = (
+            _format_google_docstring(resp.content, indent)
+            if style == "google"
+            else _format_doxygen(resp.content, indent)
+        )
+        entries.append(
+            DocEntry(
+                symbol_id=sym.symbol_id,
+                file_path=sym.file_path,
+                language=sym.language,
+                kind=sym.kind,
+                name=sym.name,
+                parent=sym.parent,
+                start_line=sym.start_line,
+                end_line=sym.end_line,
+                style=style,
+                insert_line=insert_line,
+                docstring=formatted,
+                has_existing_doc=sym.has_existing_doc,
+                prompt_tokens=resp.prompt_eval_count,
+                completion_tokens=resp.eval_count,
+            )
+        )
+
+    patch_text = build_unified_patch(root, entries)
+    codelens_dir = root / ".codelens"
+    docs_json_path = Path(output_json).resolve() if output_json else codelens_dir / "docs.json"
+    docs_patch_path = Path(output_patch).resolve() if output_patch else codelens_dir / "docs.patch"
+
+    docs_json_path.parent.mkdir(parents=True, exist_ok=True)
+    docs_patch_path.parent.mkdir(parents=True, exist_ok=True)
+
+    result = DocGenerationResult(
+        repo_root=root,
+        entries=entries,
+        patch_text=patch_text,
+        docs_json_path=docs_json_path,
+        docs_patch_path=docs_patch_path,
+        skipped_documented=skipped_documented,
+        model=cfg.llm_model,
+        backend=cfg.llm_backend,
+    )
+    docs_json_path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+    docs_patch_path.write_text(patch_text, encoding="utf-8")
+    return result

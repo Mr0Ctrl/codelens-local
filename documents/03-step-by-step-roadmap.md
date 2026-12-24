@@ -49,7 +49,7 @@ Each task below must be **small, runnable, understood, and verified by the user*
 ---
 
 ## Sprint 4: Non-Destructive Docstring Engine & MCP Server
-- [ ] **Task 4.1 — Docstring Synthesis & Dry-Run `.patch` / JSON Export**
+- [x] **Task 4.1 — Docstring Synthesis & Dry-Run `.patch` / JSON Export**
   - Implement `codelens doc` generating Doxygen (C/C++) and Google-style (Python) docstrings into `.codelens/docs.json` and unified `.patch` files.
 - [ ] **Task 4.2 — Safe `--write` Mode with Timestamped Backups**
   - Snapshot target files to a timestamped backup directory before inserting docstrings in-place.

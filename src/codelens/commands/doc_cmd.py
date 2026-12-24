@@ -1,0 +1,139 @@
+"""`codelens doc` subcommand for dry-run Doxygen & Google-style docstring synthesis."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from codelens.config import load_config
+from codelens.docgen import generate_docs_for_repo
+
+
+def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Register the `doc` subcommand."""
+    parser = subparsers.add_parser(
+        "doc",
+        help="Generate Doxygen (C/C++) and Google-style (Python) docstrings as dry-run JSON + .patch.",
+    )
+    parser.add_argument(
+        "repo_path",
+        nargs="?",
+        default=".",
+        help="Path to the repository root (defaults to current directory).",
+    )
+    parser.add_argument(
+        "--file",
+        dest="file_filter",
+        default=None,
+        help="Only generate docstrings for files whose path contains this substring.",
+    )
+    parser.add_argument(
+        "--symbol",
+        dest="symbol_filter",
+        default=None,
+        help="Only generate a docstring for the specified symbol name (or Parent.name).",
+    )
+    parser.add_argument(
+        "--max-symbols",
+        type=int,
+        default=None,
+        help="Maximum number of undocumented symbols to generate in this run.",
+    )
+    parser.add_argument(
+        "--include-documented",
+        action="store_true",
+        help="Include symbols that already have a docstring or Doxygen comment.",
+    )
+    parser.add_argument(
+        "--output-json",
+        default=None,
+        help="Custom output path for JSON metadata (default: <repo>/.codelens/docs.json).",
+    )
+    parser.add_argument(
+        "--output-patch",
+        default=None,
+        help="Custom output path for unified diff patch (default: <repo>/.codelens/docs.patch).",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["ollama", "openai"],
+        default=None,
+        help="Local LLM backend (overrides CODELENS_LLM_BACKEND / .env).",
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Loopback LLM server URL (overrides CODELENS_LLM_BASE_URL / .env).",
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        default=None,
+        help="Local SLM model name (overrides CODELENS_LLM_MODEL / .env).",
+    )
+    parser.add_argument(
+        "--num-ctx",
+        type=int,
+        default=None,
+        help="Explicit Ollama runtime context window (overrides CODELENS_LLM_NUM_CTX; default: 8192).",
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Sampling temperature for local SLM generation (default: 0.1).",
+    )
+    parser.add_argument(
+        "--show-patch",
+        action="store_true",
+        help="Print the generated unified diff patch to stdout.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the full JSON summary to stdout.",
+    )
+    parser.set_defaults(handler=run)
+
+
+def run(args: argparse.Namespace) -> int:
+    """Execute the `codelens doc` subcommand (dry-run only)."""
+    cfg = load_config(
+        repo_root=args.repo_path,
+        llm_backend=args.backend,
+        llm_base_url=args.base_url,
+        llm_model=args.model,
+        llm_num_ctx=args.num_ctx,
+        llm_temperature=args.temperature,
+    )
+
+    try:
+        result = generate_docs_for_repo(
+            args.repo_path,
+            cfg=cfg,
+            file_filter=args.file_filter,
+            symbol_filter=args.symbol_filter,
+            include_documented=args.include_documented,
+            max_symbols=args.max_symbols,
+            output_json=args.output_json,
+            output_patch=args.output_patch,
+        )
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+        return 0
+
+    print(
+        f"Generated {len(result.entries)} docstring(s) "
+        f"(skipped {result.skipped_documented} already documented) "
+        f"using {result.backend} / {result.model}"
+    )
+    print(f"JSON:  {result.docs_json_path}")
+    print(f"Patch: {result.docs_patch_path}")
+    if args.show_patch and result.patch_text:
+        print("\n" + result.patch_text.rstrip())
+    return 0
