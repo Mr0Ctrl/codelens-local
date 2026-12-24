@@ -155,3 +155,55 @@ def test_cli_doc_missing_db_returns_1(
     err = capsys.readouterr().err
     assert rc == 1
     assert "Error:" in err
+
+
+def test_generate_docs_write_creates_timestamped_backup_and_applies_safely(
+    tmp_path: Path,
+) -> None:
+    """`write=True` snapshots original files to a timestamped backup dir before modifying."""
+    py_file = tmp_path / "calc.py"
+    cpp_file = tmp_path / "calc.cpp"
+
+    py_orig = "def square(x: int) -> int:\n    return x * x\n"
+    cpp_orig = "int cube(int x) {\n    return x * x * x;\n}\n"
+    py_file.write_text(py_orig, encoding="utf-8")
+    cpp_file.write_text(cpp_orig, encoding="utf-8")
+
+    assert main(["index", str(tmp_path)]) == 0
+
+    def fake_llm(**kwargs: object) -> LLMResponse:
+        user_prompt = str(kwargs["user_prompt"])
+        if "Language: python" in user_prompt:
+            content = '"""Return x squared."""'
+        else:
+            content = "/**\n * @brief Return x cubed.\n */"
+        return LLMResponse(
+            content=content,
+            backend="ollama",
+            model="fake-3b",
+            base_url="http://127.0.0.1:11434",
+            prompt_eval_count=80,
+            eval_count=20,
+        )
+
+    cfg = load_config(tmp_path, llm_model="fake-3b")
+    res = generate_docs_for_repo(tmp_path, cfg=cfg, write=True, llm_fn=fake_llm)
+
+    assert sorted(res.written_files) == ["calc.cpp", "calc.py"]
+    assert res.backup_dir is not None
+    assert res.backup_dir.is_dir()
+
+    # Backup directory holds byte-for-byte originals.
+    assert (res.backup_dir / "calc.py").read_text(encoding="utf-8") == py_orig
+    assert (res.backup_dir / "calc.cpp").read_text(encoding="utf-8") == cpp_orig
+
+    # Target files now include the generated docstrings.
+    py_new = py_file.read_text(encoding="utf-8")
+    cpp_new = cpp_file.read_text(encoding="utf-8")
+    assert '    """Return x squared."""\n' in py_new
+    assert "/**\n * @brief Return x cubed.\n */\n" in cpp_new
+
+    # JSON metadata records written files and backup location.
+    payload = json.loads(res.docs_json_path.read_text(encoding="utf-8"))
+    assert sorted(payload["written_files"]) == ["calc.cpp", "calc.py"]
+    assert payload["backup_dir"] == str(res.backup_dir)

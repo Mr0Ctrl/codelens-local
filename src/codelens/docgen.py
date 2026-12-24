@@ -5,7 +5,9 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from dataclasses import asdict, dataclass
+import shutil
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -97,6 +99,8 @@ class DocGenerationResult:
     skipped_documented: int
     model: str
     backend: str
+    written_files: list[str] = field(default_factory=list)
+    backup_dir: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize summary metadata to a JSON-compatible dictionary."""
@@ -108,6 +112,8 @@ class DocGenerationResult:
             "skipped_documented": self.skipped_documented,
             "docs_json_path": str(self.docs_json_path),
             "docs_patch_path": str(self.docs_patch_path),
+            "written_files": list(self.written_files),
+            "backup_dir": str(self.backup_dir) if self.backup_dir is not None else None,
             "entries": [e.to_dict() for e in self.entries],
         }
 
@@ -346,6 +352,18 @@ def select_target_symbols(
     return targets, skipped_documented
 
 
+def _apply_entries_to_lines(
+    original_lines: list[str], file_entries: list[DocEntry]
+) -> list[str]:
+    """Insert docstring entries into file lines from bottom to top."""
+    patched_lines = list(original_lines)
+    for entry in sorted(file_entries, key=lambda e: e.insert_line, reverse=True):
+        idx = max(0, min(len(patched_lines), entry.insert_line - 1))
+        doc_lines = [f"{ln}\n" for ln in entry.docstring.splitlines()]
+        patched_lines[idx:idx] = doc_lines
+    return patched_lines
+
+
 def build_unified_patch(repo_root: Path | str, entries: list[DocEntry]) -> str:
     """Build a non-destructive unified diff patch for all generated docstring entries."""
     root = Path(repo_root).resolve()
@@ -360,13 +378,7 @@ def build_unified_patch(repo_root: Path | str, entries: list[DocEntry]) -> str:
             continue
         original_text = abs_path.read_text(encoding="utf-8", errors="replace")
         original_lines = original_text.splitlines(keepends=True)
-        patched_lines = list(original_lines)
-
-        # Insert from bottom to top so earlier line numbers stay valid.
-        for entry in sorted(by_file[file_path], key=lambda e: e.insert_line, reverse=True):
-            idx = max(0, min(len(patched_lines), entry.insert_line - 1))
-            doc_lines = [f"{ln}\n" for ln in entry.docstring.splitlines()]
-            patched_lines[idx:idx] = doc_lines
+        patched_lines = _apply_entries_to_lines(original_lines, by_file[file_path])
 
         diff = difflib.unified_diff(
             original_lines,
@@ -382,6 +394,58 @@ def build_unified_patch(repo_root: Path | str, entries: list[DocEntry]) -> str:
     return "\n".join(chunks)
 
 
+def apply_doc_entries(
+    repo_root: Path | str,
+    entries: list[DocEntry],
+    *,
+    backup_root: Path | str | None = None,
+) -> tuple[list[str], Path | None]:
+    """Snapshot target files into a timestamped backup dir, then insert docstrings in-place."""
+    if not entries:
+        return [], None
+
+    root = Path(repo_root).resolve()
+    by_file: dict[str, list[DocEntry]] = {}
+    for entry in entries:
+        by_file.setdefault(entry.file_path, []).append(entry)
+
+    existing_files = [
+        file_path
+        for file_path in sorted(by_file)
+        if (root / file_path).resolve().is_file()
+    ]
+    if not existing_files:
+        return [], None
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    base_backup = (
+        Path(backup_root).resolve()
+        if backup_root is not None
+        else root / ".codelens" / "backups"
+    )
+    backup_dir = base_backup / timestamp
+
+    # Phase 1: Snapshot every target file before modifying anything.
+    for file_path in existing_files:
+        src = (root / file_path).resolve()
+        dst = backup_dir / file_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    # Phase 2: Apply docstring insertions in-place.
+    written_files: list[str] = []
+    for file_path in existing_files:
+        abs_path = (root / file_path).resolve()
+        original_lines = abs_path.read_text(encoding="utf-8", errors="replace").splitlines(
+            keepends=True
+        )
+        patched_lines = _apply_entries_to_lines(original_lines, by_file[file_path])
+        abs_path.write_text("".join(patched_lines), encoding="utf-8")
+        written_files.append(file_path)
+
+    return written_files, backup_dir
+
+
 def generate_docs_for_repo(
     repo_root: Path | str,
     *,
@@ -392,9 +456,11 @@ def generate_docs_for_repo(
     max_symbols: int | None = None,
     output_json: Path | str | None = None,
     output_patch: Path | str | None = None,
+    write: bool = False,
+    backup_dir: Path | str | None = None,
     llm_fn: Callable[..., LLMResponse] = generate_chat,
 ) -> DocGenerationResult:
-    """Generate docstrings via local SLM and export dry-run JSON + unified patch."""
+    """Generate docstrings via local SLM, export JSON + patch, and optionally write with backups."""
     root = Path(repo_root).resolve()
     targets, skipped_documented = select_target_symbols(
         root,
@@ -485,6 +551,15 @@ def generate_docs_for_repo(
     docs_json_path.parent.mkdir(parents=True, exist_ok=True)
     docs_patch_path.parent.mkdir(parents=True, exist_ok=True)
 
+    written_files: list[str] = []
+    created_backup_dir: Path | None = None
+    if write and entries:
+        written_files, created_backup_dir = apply_doc_entries(
+            root,
+            entries,
+            backup_root=backup_dir,
+        )
+
     result = DocGenerationResult(
         repo_root=root,
         entries=entries,
@@ -494,6 +569,8 @@ def generate_docs_for_repo(
         skipped_documented=skipped_documented,
         model=cfg.llm_model,
         backend=cfg.llm_backend,
+        written_files=written_files,
+        backup_dir=created_backup_dir,
     )
     docs_json_path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
     docs_patch_path.write_text(patch_text, encoding="utf-8")

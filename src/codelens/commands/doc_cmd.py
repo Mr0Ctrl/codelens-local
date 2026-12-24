@@ -56,6 +56,16 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Custom output path for unified diff patch (default: <repo>/.codelens/docs.patch).",
     )
     parser.add_argument(
+        "--write",
+        action="store_true",
+        help="Apply generated docstrings in-place after creating a timestamped backup snapshot.",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        default=None,
+        help="Custom root directory for timestamped backups when using --write (default: <repo>/.codelens/backups).",
+    )
+    parser.add_argument(
         "--backend",
         choices=["ollama", "openai"],
         default=None,
@@ -98,7 +108,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def run(args: argparse.Namespace) -> int:
-    """Execute the `codelens doc` subcommand (dry-run only)."""
+    """Execute the `codelens doc` subcommand (dry-run by default; --write with backups)."""
     cfg = load_config(
         repo_root=args.repo_path,
         llm_backend=args.backend,
@@ -118,6 +128,8 @@ def run(args: argparse.Namespace) -> int:
             max_symbols=args.max_symbols,
             output_json=args.output_json,
             output_patch=args.output_patch,
+            write=args.write,
+            backup_dir=args.backup_dir,
         )
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -134,6 +146,9 @@ def run(args: argparse.Namespace) -> int:
     )
     print(f"JSON:  {result.docs_json_path}")
     print(f"Patch: {result.docs_patch_path}")
+    if result.written_files:
+        print(f"Wrote: {len(result.written_files)} file(s)")
+        print(f"Backup: {result.backup_dir}")
     if args.show_patch and result.patch_text:
         print("\n" + result.patch_text.rstrip())
     return 0
