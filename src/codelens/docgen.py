@@ -7,6 +7,8 @@ import difflib
 import json
 import re
 import shutil
+import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -608,6 +610,7 @@ def generate_docs_for_repo(
     output_patch: Path | str | None = None,
     write: bool = False,
     backup_dir: Path | str | None = None,
+    progress: bool = False,
     llm_fn: Callable[..., LLMResponse] = generate_chat,
 ) -> DocGenerationResult:
     """Generate docstrings via local SLM, export JSON + patch, and optionally write with backups."""
@@ -623,8 +626,10 @@ def generate_docs_for_repo(
 
     entries: list[DocEntry] = []
     file_cache: dict[str, list[str]] = {}
+    total_targets = len(targets)
 
-    for sym in targets:
+    for idx, sym in enumerate(targets, start=1):
+        sym_t0 = time.perf_counter()
         if sym.file_path not in file_cache:
             abs_path = (root / sym.file_path).resolve()
             file_cache[sym.file_path] = (
@@ -677,6 +682,14 @@ def generate_docs_for_repo(
             temperature=cfg.llm_temperature,
             timeout=cfg.llm_timeout,
         )
+        if progress:
+            elapsed_s = time.perf_counter() - sym_t0
+            print(
+                f"[{idx}/{total_targets}] {sym.language:<6} "
+                f"{sym.file_path}:{owner}{sym.name} ({elapsed_s:.1f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
 
         formatted = (
             _format_google_docstring(resp.content, indent)

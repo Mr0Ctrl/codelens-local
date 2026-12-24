@@ -93,9 +93,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--local-files-only",
+        "-l",
         action="store_true",
         default=None,
-        help="Strictly disable downloading embedding model files (air-gapped mode).",
+        help="Strictly disable downloading embedding model files (overrides CODELENS_LOCAL_FILES_ONLY).",
     )
     parser.add_argument(
         "--show-context",

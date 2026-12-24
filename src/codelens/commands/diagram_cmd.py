@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from codelens.commands import ensure_graph_db
 from codelens.diagrammer import (
     format_diagram_output,
     generate_class_diagram,
@@ -34,8 +35,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "-t",
         dest="diagram_type",
         choices=["class", "deps", "flow", "structure"],
-        default="class",
-        help="Diagram type: class, deps, flow, or structure (folder/file/symbols).",
+        default="structure",
+        help="Diagram type: structure (default), class, deps, or flow.",
     )
     parser.add_argument(
         "--symbol",
@@ -45,6 +46,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--depth",
+        "-d",
         type=int,
         default=0,
         help=(
@@ -64,7 +66,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--format",
-        "-f",
+        "-F",
         dest="output_format",
         choices=["mermaid", "md", "json"],
         default="mermaid",
@@ -82,19 +84,37 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--out",
+        "-o",
+        nargs="?",
+        const="AUTO",
         default=None,
-        help="Optional file path to write the generated output to.",
+        help="Write output to a file (if omitted value, saves to .codelens/diagrams/<name>.<ext>).",
     )
     parser.set_defaults(handler=run)
 
 
+def _default_output_path(
+    repo_root: Path, diagram_type: str, output_format: str, symbol: str | None
+) -> Path:
+    """Build a clean default file path under `.codelens/diagrams/`."""
+    ext = {"mermaid": "mmd", "md": "md", "json": "json"}[output_format]
+    safe_sym = (
+        symbol.replace("::", "_").replace(".", "_").replace("/", "_")
+        if symbol
+        else None
+    )
+    stem = f"{diagram_type}_{safe_sym}" if (diagram_type == "flow" and safe_sym) else diagram_type
+    return repo_root / ".codelens" / "diagrams" / f"{stem}.{ext}"
+
+
 def run(args: argparse.Namespace) -> int:
     """Execute the `codelens diagram` subcommand."""
-    db_path = Path(args.repo_path).resolve() / ".codelens" / "graph.db"
+    repo_root = Path(args.repo_path).resolve()
     diagram_type = args.diagram_type
     metadata: dict[str, object] = {"diagram_type": diagram_type}
 
     try:
+        db_path = ensure_graph_db(repo_root)
         if diagram_type == "flow":
             if not args.symbol:
                 print(
@@ -150,7 +170,7 @@ def run(args: argparse.Namespace) -> int:
             mermaid_text = generate_dependency_flowchart(graph, internal_only=internal_only)
             title = "Dependency Graph"
             metadata["internal_only"] = internal_only
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, NotADirectoryError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
@@ -162,8 +182,12 @@ def run(args: argparse.Namespace) -> int:
         metadata=metadata,
     )
 
-    if args.out:
-        target = Path(args.out)
+    if args.out is not None:
+        target = (
+            _default_output_path(repo_root, diagram_type, args.output_format, args.symbol)
+            if args.out == "AUTO"
+            else Path(args.out)
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             rendered + ("\n" if not rendered.endswith("\n") else ""),

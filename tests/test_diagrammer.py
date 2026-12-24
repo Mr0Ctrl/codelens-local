@@ -210,3 +210,26 @@ def test_flow_diagram_positive_and_negative_depth(
     assert "if flag" in out_neg
     assert "if x > 0" not in out_neg
     assert "return 0" in out_neg
+
+
+def test_diagram_auto_init_default_structure_and_auto_output_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`codelens diagram` auto-indexes, defaults to structure, and `-o` builds default filename."""
+    (tmp_path / "mod.py").write_text(
+        "def run() -> int:\n    return 42\n", encoding="utf-8"
+    )
+
+    # Fresh repo without prior `codelens index`: defaults to structure and saves to .codelens/diagrams/structure.mmd
+    assert main(["diagram", str(tmp_path), "-o"]) == 0
+    captured = capsys.readouterr()
+    assert "Auto-indexing" in captured.err
+    auto_struct = tmp_path / ".codelens" / "diagrams" / "structure.mmd"
+    assert auto_struct.is_file()
+    assert "mod.py" in auto_struct.read_text(encoding="utf-8")
+
+    # Flow diagram with -F md and bare -o writes .codelens/diagrams/flow_run.md
+    assert main(["diagram", str(tmp_path), "-t", "flow", "-s", "run", "-F", "md", "-o"]) == 0
+    auto_flow = tmp_path / ".codelens" / "diagrams" / "flow_run.md"
+    assert auto_flow.is_file()
+    assert "```mermaid" in auto_flow.read_text(encoding="utf-8")

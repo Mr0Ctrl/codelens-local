@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 
 from codelens.commands import ensure_graph_db
 from codelens.config import load_config
@@ -130,6 +131,7 @@ def run(args: argparse.Namespace) -> int:
         llm_temperature=args.temperature,
     )
 
+    t0 = time.perf_counter()
     try:
         ensure_graph_db(args.repo_path)
         result = generate_docs_for_repo(
@@ -144,6 +146,7 @@ def run(args: argparse.Namespace) -> int:
             output_patch=args.output_patch,
             write=args.write,
             backup_dir=args.backup_dir,
+            progress=not args.json,
         )
     except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -153,9 +156,13 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2))
         return 0
 
+    elapsed_s = time.perf_counter() - t0
+    in_tok = sum(e.prompt_tokens or 0 for e in result.entries)
+    out_tok = sum(e.completion_tokens or 0 for e in result.entries)
+    tok_info = f" | tokens: in={in_tok}, out={out_tok}" if (in_tok or out_tok) else ""
     print(
         f"Generated {len(result.entries)} docstring(s) "
-        f"(skipped {result.skipped_documented} already documented) "
+        f"(skipped {result.skipped_documented} already documented{tok_info} | {elapsed_s:.1f}s) "
         f"using {result.backend} / {result.model}"
     )
     print(f"JSON:  {result.docs_json_path}")

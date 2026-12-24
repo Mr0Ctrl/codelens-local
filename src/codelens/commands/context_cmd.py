@@ -7,8 +7,8 @@ import json
 import sys
 
 from codelens.commands import ensure_vector_index
+from codelens.config import load_config
 from codelens.retriever import retrieve_hybrid_context
-from codelens.vector_store import DEFAULT_EMBEDDING_MODEL
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -52,19 +52,21 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Include external stdlib/third-party graph nodes (omitted by default).",
     )
     parser.add_argument(
-        "--model-name",
-        default=DEFAULT_EMBEDDING_MODEL,
-        help=f"fastembed ONNX model name (default: {DEFAULT_EMBEDDING_MODEL}).",
+        "--embed-model",
+        default=None,
+        help="fastembed ONNX model name (overrides CODELENS_EMBED_MODEL / .env).",
     )
     parser.add_argument(
         "--cache-dir",
         default=None,
-        help="Local directory holding cached ONNX embedding model files.",
+        help="Local directory holding cached ONNX embedding model files (overrides CODELENS_CACHE_DIR).",
     )
     parser.add_argument(
         "--local-files-only",
+        "-l",
         action="store_true",
-        help="Strictly disable downloading model files (air-gapped mode).",
+        default=None,
+        help="Strictly disable downloading model files (overrides CODELENS_LOCAL_FILES_ONLY).",
     )
     parser.add_argument(
         "--json",
@@ -76,12 +78,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def run(args: argparse.Namespace) -> int:
     """Execute the `codelens context` subcommand."""
+    cfg = load_config(
+        repo_root=args.repo_path,
+        embed_model=args.embed_model,
+        cache_dir=args.cache_dir,
+        local_files_only=args.local_files_only,
+    )
     try:
         ensure_vector_index(
             args.repo_path,
-            model_name=args.model_name,
-            cache_dir=args.cache_dir,
-            local_files_only=args.local_files_only,
+            model_name=cfg.embed_model,
+            cache_dir=cfg.cache_dir,
+            local_files_only=cfg.local_files_only,
         )
         ctx = retrieve_hybrid_context(
             repo_root=args.repo_path,
@@ -90,9 +98,9 @@ def run(args: argparse.Namespace) -> int:
             hops=args.hops,
             max_chars=args.max_chars,
             include_external=args.include_external,
-            model_name=args.model_name,
-            cache_dir=args.cache_dir,
-            local_files_only=args.local_files_only,
+            model_name=cfg.embed_model,
+            cache_dir=cfg.cache_dir,
+            local_files_only=cfg.local_files_only,
         )
     except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
