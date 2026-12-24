@@ -8,6 +8,7 @@ from typing import Sequence
 from codelens import __version__
 from codelens.commands import (
     ask_cmd,
+    clean_cmd,
     context_cmd,
     diagram_cmd,
     doc_cmd,
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         context_cmd,
         ask_cmd,
         doc_cmd,
+        clean_cmd,
     ):
         mod.register(subparsers)
 
