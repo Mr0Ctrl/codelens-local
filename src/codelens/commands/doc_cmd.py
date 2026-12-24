@@ -24,26 +24,35 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--file",
+        "-f",
         dest="file_filter",
         default=None,
         help="Only generate docstrings for files whose path contains this substring.",
     )
     parser.add_argument(
         "--symbol",
+        "-s",
         dest="symbol_filter",
         default=None,
         help="Only generate a docstring for the specified symbol name (or Parent.name).",
     )
     parser.add_argument(
         "--max-symbols",
+        "-n",
         type=int,
         default=None,
         help="Maximum number of undocumented symbols to generate in this run.",
     )
     parser.add_argument(
+        "--upgrade-incomplete",
+        "-u",
+        action="store_true",
+        help="Also replace existing one-line/incomplete docstrings missing Args/Returns or @param/@return.",
+    )
+    parser.add_argument(
         "--include-documented",
         action="store_true",
-        help="Include symbols that already have a docstring or Doxygen comment.",
+        help="Regenerate and replace all existing docstrings or Doxygen comments.",
     )
     parser.add_argument(
         "--output-json",
@@ -57,8 +66,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--write",
+        "-w",
         action="store_true",
-        help="Apply generated docstrings in-place after creating a timestamped backup snapshot.",
+        help="Apply generated docstrings in-place after syntax validation and timestamped backup.",
     )
     parser.add_argument(
         "--backup-dir",
@@ -96,6 +106,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--show-patch",
+        "-p",
         action="store_true",
         help="Print the generated unified diff patch to stdout.",
     )
@@ -125,6 +136,7 @@ def run(args: argparse.Namespace) -> int:
             file_filter=args.file_filter,
             symbol_filter=args.symbol_filter,
             include_documented=args.include_documented,
+            upgrade_incomplete=args.upgrade_incomplete,
             max_symbols=args.max_symbols,
             output_json=args.output_json,
             output_patch=args.output_patch,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import difflib
 import json
 import re
@@ -61,11 +62,12 @@ class TargetSymbol:
     parameters: list[str]
     return_type: str | None
     has_existing_doc: bool
+    is_incomplete_doc: bool = False
 
 
 @dataclass(frozen=True)
 class DocEntry:
-    """Generated docstring entry and its exact dry-run insertion location."""
+    """Generated docstring entry and its exact dry-run insertion/replacement span."""
 
     symbol_id: str
     file_path: str
@@ -76,9 +78,10 @@ class DocEntry:
     start_line: int
     end_line: int
     style: str  # "doxygen" or "google"
-    insert_line: int  # 1-indexed line before which the block is inserted
+    insert_line: int  # 1-indexed line where the docblock starts
     docstring: str  # formatted with target indentation
     has_existing_doc: bool
+    replace_end_line: int | None = None  # 1-indexed inclusive end line when replacing
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
 
@@ -132,8 +135,15 @@ def _leading_whitespace(line: str) -> str:
     return line[: len(line) - len(line.lstrip(" \t"))]
 
 
-def _find_python_body_insert(lines: list[str], start_line: int) -> tuple[int, str, bool]:
-    """Locate insertion line (1-indexed), body indentation, and existing-doc flag for Python."""
+def _find_python_doc_span(
+    lines: list[str], start_line: int
+) -> tuple[int, int | None, str, str]:
+    """Locate Python docstring insertion/replacement span, body indent, and existing doc text.
+
+    Returns:
+        (insert_line, replace_end_line, body_indent, existing_doc_text)
+        All line numbers are 1-indexed; replace_end_line is inclusive when a docstring exists.
+    """
     idx = max(0, start_line - 1)
     header_indent = _leading_whitespace(lines[idx]) if idx < len(lines) else ""
 
@@ -154,28 +164,132 @@ def _find_python_body_insert(lines: list[str], start_line: int) -> tuple[int, st
         body_idx += 1
 
     body_indent = f"{header_indent}    "
-    has_doc = False
     if body_idx < len(lines):
         candidate_indent = _leading_whitespace(lines[body_idx])
         if len(candidate_indent) > len(header_indent):
             body_indent = candidate_indent
             stripped = lines[body_idx].lstrip()
-            if stripped.startswith(('"""', "'''", 'r"""', "r'''", 'f"""', "f'''")):
-                has_doc = True
+            quote: str | None = None
+            prefix_len = 0
+            for q in ('"""', "'''"):
+                for p in ("", "r", "R", "f", "F", "u", "U", "rf", "fr"):
+                    if stripped.startswith(p + q):
+                        quote = q
+                        prefix_len = len(p) + 3
+                        break
+                if quote is not None:
+                    break
 
-    # Insert immediately after the signature line (1-indexed: header_end + 2).
-    return header_end + 2, body_indent, has_doc
+            if quote is not None:
+                # Single-line docstring: opening and closing quote on the same line.
+                rest_first = stripped[prefix_len:]
+                if quote in rest_first:
+                    return body_idx + 1, body_idx + 1, body_indent, stripped
+
+                # Multi-line docstring: scan forward for closing quote.
+                end_idx = body_idx
+                for j in range(body_idx + 1, len(lines)):
+                    if quote in lines[j]:
+                        end_idx = j
+                        break
+                existing = "\n".join(lines[body_idx : end_idx + 1])
+                return body_idx + 1, end_idx + 1, body_indent, existing
+
+    # No existing docstring: insert immediately after the signature line.
+    return header_end + 2, None, body_indent, ""
 
 
-def _has_c_cpp_doc_comment(lines: list[str], start_line: int) -> bool:
-    """Return True if a Doxygen/block/doc comment immediately precedes `start_line`."""
+def _find_python_body_insert(lines: list[str], start_line: int) -> tuple[int, str, bool]:
+    """Compatibility helper returning (insert_line, body_indent, has_doc)."""
+    insert_line, replace_end, body_indent, _ = _find_python_doc_span(lines, start_line)
+    return insert_line, body_indent, replace_end is not None
+
+
+def _find_c_cpp_doc_span(
+    lines: list[str], start_line: int
+) -> tuple[int, int | None, str]:
+    """Locate a contiguous C/C++ doc comment block immediately above `start_line`.
+
+    Returns:
+        (insert_line, replace_end_line, existing_doc_text)
+        All line numbers are 1-indexed; replace_end_line is inclusive when a comment exists.
+    """
     idx = start_line - 2  # line immediately above start_line (0-indexed)
     while idx >= 0 and not lines[idx].strip():
         idx -= 1
     if idx < 0:
-        return False
+        return start_line, None, ""
+
     stripped = lines[idx].strip()
-    return stripped.endswith("*/") or stripped.startswith("///") or stripped.startswith("//!")
+
+    # Triple-slash or //! doc comment block.
+    if stripped.startswith(("///", "//!")):
+        end_idx = idx
+        begin_idx = idx
+        while begin_idx > 0 and lines[begin_idx - 1].strip().startswith(("///", "//!")):
+            begin_idx -= 1
+        return begin_idx + 1, end_idx + 1, "\n".join(lines[begin_idx : end_idx + 1])
+
+    # Block comment ending with */ (e.g., /** ... */ or /*! ... */).
+    if stripped.endswith("*/"):
+        end_idx = idx
+        begin_idx = idx
+        found_open = False
+        while begin_idx >= 0:
+            s = lines[begin_idx].strip()
+            if s.startswith(("/**", "/*!", "/*")):
+                found_open = s.startswith(("/**", "/*!"))
+                break
+            begin_idx -= 1
+        if found_open:
+            return begin_idx + 1, end_idx + 1, "\n".join(lines[begin_idx : end_idx + 1])
+
+    return start_line, None, ""
+
+
+def _has_c_cpp_doc_comment(lines: list[str], start_line: int) -> bool:
+    """Return True if a Doxygen/doc comment immediately precedes `start_line`."""
+    _, replace_end, _ = _find_c_cpp_doc_span(lines, start_line)
+    return replace_end is not None
+
+
+def _is_doc_incomplete(
+    existing_doc: str,
+    *,
+    language: str,
+    kind: str,
+    parameters: list[str],
+    return_type: str | None,
+) -> bool:
+    """Check whether an existing function/method docstring omits real params or return value."""
+    if not existing_doc or kind not in ("function", "method"):
+        return False
+
+    real_params: list[str] = []
+    for p in parameters:
+        clean = p.strip()
+        if not clean:
+            continue
+        name_part = clean.split(":", 1)[0].split("=", 1)[0].strip()
+        if name_part in ("self", "cls", "void"):
+            continue
+        real_params.append(name_part)
+
+    ret = (return_type or "").strip()
+    has_return = bool(ret) and ret not in ("None", "void")
+
+    if language == "python":
+        if real_params and "Args:" not in existing_doc:
+            return True
+        if has_return and "Returns:" not in existing_doc:
+            return True
+        return False
+
+    if real_params and "@param" not in existing_doc:
+        return True
+    if has_return and "@return" not in existing_doc:
+        return True
+    return False
 
 
 def _format_doxygen(raw: str, indent: str) -> str:
@@ -280,6 +394,7 @@ def select_target_symbols(
     file_filter: str | None = None,
     symbol_filter: str | None = None,
     include_documented: bool = False,
+    upgrade_incomplete: bool = False,
     max_symbols: int | None = None,
 ) -> tuple[list[TargetSymbol], int]:
     """Select candidate symbols from `.codelens/graph.db` and count skipped documented ones."""
@@ -318,13 +433,28 @@ def select_target_symbols(
                 else []
             )
         lines = file_cache[file_path]
+        parameters = list(attrs.get("parameters") or [])
+        return_type = attrs.get("return_type")
 
         if language == "python":
-            _, _, has_doc = _find_python_body_insert(lines, int(start_line))
+            _, replace_end, _, existing_doc = _find_python_doc_span(lines, int(start_line))
         else:
-            has_doc = _has_c_cpp_doc_comment(lines, int(start_line))
+            _, replace_end, existing_doc = _find_c_cpp_doc_span(lines, int(start_line))
 
-        if has_doc and not include_documented:
+        has_doc = replace_end is not None
+        incomplete = (
+            _is_doc_incomplete(
+                existing_doc,
+                language=str(language),
+                kind=str(kind),
+                parameters=parameters,
+                return_type=return_type,
+            )
+            if has_doc
+            else False
+        )
+
+        if has_doc and not include_documented and not (upgrade_incomplete and incomplete):
             skipped_documented += 1
             continue
 
@@ -340,9 +470,10 @@ def select_target_symbols(
                 end_line=int(end_line),
                 start_byte=attrs.get("start_byte"),
                 end_byte=attrs.get("end_byte"),
-                parameters=list(attrs.get("parameters") or []),
-                return_type=attrs.get("return_type"),
+                parameters=parameters,
+                return_type=return_type,
                 has_existing_doc=has_doc,
+                is_incomplete_doc=incomplete,
             )
         )
 
@@ -355,12 +486,16 @@ def select_target_symbols(
 def _apply_entries_to_lines(
     original_lines: list[str], file_entries: list[DocEntry]
 ) -> list[str]:
-    """Insert docstring entries into file lines from bottom to top."""
+    """Insert or replace docstring entries in file lines from bottom to top."""
     patched_lines = list(original_lines)
     for entry in sorted(file_entries, key=lambda e: e.insert_line, reverse=True):
-        idx = max(0, min(len(patched_lines), entry.insert_line - 1))
+        start_idx = max(0, min(len(patched_lines), entry.insert_line - 1))
         doc_lines = [f"{ln}\n" for ln in entry.docstring.splitlines()]
-        patched_lines[idx:idx] = doc_lines
+        if entry.replace_end_line is not None:
+            end_idx = max(start_idx, min(len(patched_lines), entry.replace_end_line))
+            patched_lines[start_idx:end_idx] = doc_lines
+        else:
+            patched_lines[start_idx:start_idx] = doc_lines
     return patched_lines
 
 
@@ -417,6 +552,24 @@ def apply_doc_entries(
     if not existing_files:
         return [], None
 
+    # Phase 1: Prepare patched content in memory & validate Python syntax before writing anything.
+    prepared: dict[str, str] = {}
+    for file_path in existing_files:
+        abs_path = (root / file_path).resolve()
+        original_lines = abs_path.read_text(encoding="utf-8", errors="replace").splitlines(
+            keepends=True
+        )
+        patched_text = "".join(_apply_entries_to_lines(original_lines, by_file[file_path]))
+        if file_path.endswith(".py"):
+            try:
+                ast.parse(patched_text, filename=file_path)
+            except SyntaxError as exc:
+                raise RuntimeError(
+                    f"Aborted --write: generated docstring would break Python syntax in "
+                    f"{file_path}:{exc.lineno}: {exc.msg}"
+                ) from exc
+        prepared[file_path] = patched_text
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     base_backup = (
         Path(backup_root).resolve()
@@ -425,22 +578,18 @@ def apply_doc_entries(
     )
     backup_dir = base_backup / timestamp
 
-    # Phase 1: Snapshot every target file before modifying anything.
+    # Phase 2: Snapshot every target file before modifying anything.
     for file_path in existing_files:
         src = (root / file_path).resolve()
         dst = backup_dir / file_path
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
-    # Phase 2: Apply docstring insertions in-place.
+    # Phase 3: Write validated files to disk.
     written_files: list[str] = []
     for file_path in existing_files:
         abs_path = (root / file_path).resolve()
-        original_lines = abs_path.read_text(encoding="utf-8", errors="replace").splitlines(
-            keepends=True
-        )
-        patched_lines = _apply_entries_to_lines(original_lines, by_file[file_path])
-        abs_path.write_text("".join(patched_lines), encoding="utf-8")
+        abs_path.write_text(prepared[file_path], encoding="utf-8")
         written_files.append(file_path)
 
     return written_files, backup_dir
@@ -453,6 +602,7 @@ def generate_docs_for_repo(
     file_filter: str | None = None,
     symbol_filter: str | None = None,
     include_documented: bool = False,
+    upgrade_incomplete: bool = False,
     max_symbols: int | None = None,
     output_json: Path | str | None = None,
     output_patch: Path | str | None = None,
@@ -467,6 +617,7 @@ def generate_docs_for_repo(
         file_filter=file_filter,
         symbol_filter=symbol_filter,
         include_documented=include_documented,
+        upgrade_incomplete=upgrade_incomplete,
         max_symbols=max_symbols,
     )
 
@@ -488,11 +639,19 @@ def generate_docs_for_repo(
         if sym.language == "python":
             style = "google"
             system_prompt = DOC_SYSTEM_PROMPT_GOOGLE
-            insert_line, indent, _ = _find_python_body_insert(lines, sym.start_line)
+            insert_line, replace_end_line, indent, _ = _find_python_doc_span(
+                lines, sym.start_line
+            )
+            # Strip any existing docstring from the code shown to the SLM so it doesn't echo it.
+            if replace_end_line is not None:
+                rel_start = max(0, insert_line - sym.start_line)
+                rel_end = max(rel_start, replace_end_line - sym.start_line + 1)
+                code_lines = code.splitlines()
+                code = "\n".join(code_lines[:rel_start] + code_lines[rel_end:])
         else:
             style = "doxygen"
             system_prompt = DOC_SYSTEM_PROMPT_DOXYGEN
-            insert_line = sym.start_line
+            insert_line, replace_end_line, _ = _find_c_cpp_doc_span(lines, sym.start_line)
             indent = (
                 _leading_whitespace(lines[sym.start_line - 1])
                 if 0 <= sym.start_line - 1 < len(lines)
@@ -538,6 +697,7 @@ def generate_docs_for_repo(
                 insert_line=insert_line,
                 docstring=formatted,
                 has_existing_doc=sym.has_existing_doc,
+                replace_end_line=replace_end_line,
                 prompt_tokens=resp.prompt_eval_count,
                 completion_tokens=resp.eval_count,
             )

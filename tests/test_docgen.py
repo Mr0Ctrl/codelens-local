@@ -10,10 +10,12 @@ import pytest
 from codelens.cli import main
 from codelens.config import load_config
 from codelens.docgen import (
+    DocEntry,
     _find_python_body_insert,
     _format_doxygen,
     _format_google_docstring,
     _has_c_cpp_doc_comment,
+    apply_doc_entries,
     generate_docs_for_repo,
 )
 from codelens.llm_client import LLMResponse
@@ -207,3 +209,109 @@ def test_generate_docs_write_creates_timestamped_backup_and_applies_safely(
     payload = json.loads(res.docs_json_path.read_text(encoding="utf-8"))
     assert sorted(payload["written_files"]) == ["calc.cpp", "calc.py"]
     assert payload["backup_dir"] == str(res.backup_dir)
+
+
+def test_upgrade_incomplete_replaces_existing_doc_instead_of_duplicating(
+    tmp_path: Path,
+) -> None:
+    """`upgrade_incomplete=True` replaces minimal one-liner docs cleanly without duplicates."""
+    py_file = tmp_path / "stream.py"
+    py_file.write_text(
+        "def validate_frame(frame_id: int) -> bool:\n"
+        '    """Validate frame ID."""\n'
+        "    return frame_id >= 0\n\n"
+        "def complete_fn(x: int) -> int:\n"
+        '    """Double x.\n\n'
+        "    Args:\n"
+        "        x: Input.\n\n"
+        "    Returns:\n"
+        "        Doubled value.\n"
+        '    """\n'
+        "    return x * 2\n",
+        encoding="utf-8",
+    )
+    cpp_file = tmp_path / "hdr.cpp"
+    cpp_file.write_text(
+        "/** @brief Old short doc. */\n"
+        "int scale(int v) {\n"
+        "    return v * 2;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert main(["index", str(tmp_path)]) == 0
+
+    def fake_llm(**kwargs: object) -> LLMResponse:
+        up = str(kwargs["user_prompt"])
+        if "Language: python" in up:
+            content = (
+                '"""Validate that frame_id is non-negative.\n\n'
+                "Args:\n"
+                "    frame_id: Frame identifier.\n\n"
+                "Returns:\n"
+                "    True if non-negative.\n"
+                '"""'
+            )
+        else:
+            content = (
+                "/**\n"
+                " * @brief Scale integer by 2.\n"
+                " * @param v Input value.\n"
+                " * @return Scaled value.\n"
+                " */"
+            )
+        return LLMResponse(
+            content=content,
+            backend="ollama",
+            model="fake-3b",
+            base_url="http://127.0.0.1:11434",
+        )
+
+    cfg = load_config(tmp_path, llm_model="fake-3b")
+    res = generate_docs_for_repo(
+        tmp_path,
+        cfg=cfg,
+        upgrade_incomplete=True,
+        write=True,
+        llm_fn=fake_llm,
+    )
+
+    # Only incomplete symbols (validate_frame, scale) upgraded; complete_fn skipped.
+    assert sorted(e.name for e in res.entries) == ["scale", "validate_frame"]
+    assert res.skipped_documented == 1
+
+    py_text = py_file.read_text(encoding="utf-8")
+    assert "Validate frame ID." not in py_text
+    assert py_text.count('"""Validate that frame_id is non-negative.') == 1
+
+    cpp_text = cpp_file.read_text(encoding="utf-8")
+    assert "Old short doc." not in cpp_text
+    assert cpp_text.count("@param v") == 1
+
+
+def test_write_aborts_on_invalid_python_syntax_without_touching_file(
+    tmp_path: Path,
+) -> None:
+    """`apply_doc_entries` validates Python AST before writing so malformed output never damages code."""
+    py_file = tmp_path / "safe.py"
+    orig = "def ping() -> str:\n    return 'pong'\n"
+    py_file.write_text(orig, encoding="utf-8")
+
+    bad_entry = DocEntry(
+        symbol_id="sym:safe.py:ping:1",
+        file_path="safe.py",
+        language="python",
+        kind="function",
+        name="ping",
+        parent=None,
+        start_line=1,
+        end_line=2,
+        style="google",
+        insert_line=2,
+        docstring='    """Broken """ quote here"""',
+        has_existing_doc=False,
+    )
+    with pytest.raises(RuntimeError, match="Aborted --write"):
+        apply_doc_entries(tmp_path, [bad_entry])
+
+    # Original file must remain byte-for-byte intact.
+    assert py_file.read_text(encoding="utf-8") == orig
